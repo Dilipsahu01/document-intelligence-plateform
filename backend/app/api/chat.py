@@ -1,17 +1,18 @@
 """SSE streaming chat endpoint with confidence gate, grounding check, and feedback loop."""
 
 import json
+import re
 import uuid
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.documents import resolve_tenant
 from app.config import get_settings
-from app.db.models import Conversation, Message, MessageFeedback
+from app.db.models import Conversation, Document, Message, MessageFeedback
 from app.db.session import get_db
 from app.services.cache import (
     RedisCacheService,
@@ -68,6 +69,12 @@ class FeedbackRequest(BaseModel):
     message_id: uuid.UUID
     rating: str = Field(..., pattern="^(up|down)$")
     reason_code: str | None = Field(None, max_length=64)
+
+
+_INVENTORY_QUERY_RE = re.compile(
+    r"^(?:please\s+)?(?:what|which|list|show|how many|do (?:we|you) have|are there)\b[^?]{0,40}\b(?:documents?|files?|pdfs?|uploaded)\b[?!.\s]*$",
+    re.IGNORECASE,
+)
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -162,86 +169,140 @@ async def stream_chat(
         search_query = payload.query
 
         try:
-            if history and has_active_llm_key:
-                yield _sse_event("status", {"stage": "rewriting", "trace_id": trace_id})
-                search_query = await rewrite_query(
-                    payload.query,
-                    history,
-                    llm,
-                    fast_model=fast_model,
-                )
-            else:
-                search_query = payload.query
-
-            yield _sse_event(
-                "status",
-                {"stage": "retrieving", "rewritten_query": search_query, "trace_id": trace_id},
-            )
-
-            doc_filter_key = ",".join(sorted(str(d) for d in (payload.document_ids or [])))
-            cache_key = cache.build_query_key(
-                tenant.id, search_query, namespace="retrieval", extra=doc_filter_key
-            )
-            cached = await cache.get_json(cache_key)
-
-            low_confidence = False
-            if cached is not None:
-                chunks = [RetrievedChunk(**item) for item in cached]
-                top_rerank_score = chunks[0].rerank_score if chunks else None
-            else:
-                is_rerank_override = get_rerank_provider in request.app.dependency_overrides
-                active_reranker = (
-                    reranker if (is_rerank_override or settings.rerank_api_key) else None
-                )
-                gate = await retrieve_with_confidence_gate(
-                    session,
-                    tenant_id=tenant.id,
-                    query=search_query,
-                    embedder=embedder,
-                    llm=llm,
-                    reranker=active_reranker,
-                    confidence_threshold=settings.rerank_confidence_threshold,
-                    fast_model=fast_model,
-                    document_ids=payload.document_ids,
-                )
-                chunks = gate.chunks
-                low_confidence = gate.low_confidence
-                top_rerank_score = gate.top_score
-                if chunks and not low_confidence:
-                    await cache.set_json(
-                        cache_key,
-                        [c.to_dict() for c in chunks],
-                        tenant_id=tenant.id,
-                        document_ids=list({c.document_id for c in chunks}),
+            if _INVENTORY_QUERY_RE.search(payload.query):
+                docs = (
+                    await session.scalars(
+                        select(Document)
+                        .where(Document.tenant_id == tenant.id, Document.is_deleted.is_(False))
+                        .order_by(Document.created_at.desc())
                     )
-
-            retrieved_chunk_ids = [c.chunk_id for c in chunks]
-
-            if not chunks or low_confidence:
-                if payload.strict_doc_only:
-                    abstention_msg = (
-                        "I could not find high-confidence evidence in your indexed documents "
-                        "to answer that reliably."
+                ).all()
+                if docs:
+                    doc_lines = "\n".join(
+                        f"- {d.title}" if d.title == d.filename else f"- {d.title} (`{d.filename}`)"
+                        for d in docs
                     )
-                    accumulated = abstention_msg
-                    final_status = "abstained"
-                    answer_source = "abstained"
-                    yield _sse_event(
-                        "low_confidence_abstention",
-                        {
-                            "message": abstention_msg,
-                            "top_score": top_rerank_score,
-                            "threshold": settings.rerank_confidence_threshold,
-                            "trace_id": trace_id,
-                        },
+                    accumulated = (
+                        f"You currently have {len(docs)} document(s) in this workspace:\n{doc_lines}"
                     )
-                    yield _sse_event("token", {"text": abstention_msg})
                 else:
-                    answer_source = "general_knowledge"
+                    accumulated = "There are currently no documents uploaded in this workspace."
+                answer_source = "document_grounded"
+                grounding_verified = True
+                yield _sse_event("token", {"text": accumulated})
+                yield _sse_event("citations", {"citations": []})
+            else:
+                if history and has_active_llm_key:
+                    yield _sse_event("status", {"stage": "rewriting", "trace_id": trace_id})
+                    search_query = await rewrite_query(
+                        payload.query,
+                        history,
+                        llm,
+                        fast_model=fast_model,
+                    )
+                else:
+                    search_query = payload.query
+
+                yield _sse_event(
+                    "status",
+                    {"stage": "retrieving", "rewritten_query": search_query, "trace_id": trace_id},
+                )
+
+                doc_filter_key = ",".join(sorted(str(d) for d in (payload.document_ids or [])))
+                cache_key = cache.build_query_key(
+                    tenant.id, search_query, namespace="retrieval", extra=doc_filter_key
+                )
+                cached = await cache.get_json(cache_key)
+
+                low_confidence = False
+                if cached is not None:
+                    chunks = [RetrievedChunk(**item) for item in cached]
+                    top_rerank_score = chunks[0].rerank_score if chunks else None
+                else:
+                    is_rerank_override = get_rerank_provider in request.app.dependency_overrides
+                    active_reranker = (
+                        reranker if (is_rerank_override or settings.rerank_api_key) else None
+                    )
+                    gate = await retrieve_with_confidence_gate(
+                        session,
+                        tenant_id=tenant.id,
+                        query=search_query,
+                        embedder=embedder,
+                        llm=llm,
+                        reranker=active_reranker,
+                        confidence_threshold=settings.rerank_confidence_threshold,
+                        fast_model=fast_model,
+                        document_ids=payload.document_ids,
+                    )
+                    chunks = gate.chunks
+                    low_confidence = gate.low_confidence
+                    top_rerank_score = gate.top_score
+                    if chunks and not low_confidence:
+                        await cache.set_json(
+                            cache_key,
+                            [c.to_dict() for c in chunks],
+                            tenant_id=tenant.id,
+                            document_ids=list({c.document_id for c in chunks}),
+                        )
+
+                retrieved_chunk_ids = [c.chunk_id for c in chunks]
+
+                if not chunks or low_confidence:
+                    if payload.strict_doc_only:
+                        abstention_msg = (
+                            "I could not find high-confidence evidence in your indexed documents "
+                            "to answer that reliably."
+                        )
+                        accumulated = abstention_msg
+                        final_status = "abstained"
+                        answer_source = "abstained"
+                        yield _sse_event(
+                            "low_confidence_abstention",
+                            {
+                                "message": abstention_msg,
+                                "top_score": top_rerank_score,
+                                "threshold": settings.rerank_confidence_threshold,
+                                "trace_id": trace_id,
+                            },
+                        )
+                        yield _sse_event("token", {"text": abstention_msg})
+                    else:
+                        answer_source = "general_knowledge"
+                        yield _sse_event("status", {"stage": "generating", "trace_id": trace_id})
+                        active_filenames = list(
+                            (
+                                await session.scalars(
+                                    select(Document.filename)
+                                    .where(
+                                        Document.tenant_id == tenant.id,
+                                        Document.is_deleted.is_(False),
+                                    )
+                                    .order_by(Document.created_at.desc())
+                                )
+                            ).all()
+                        )
+                        gk_messages = build_general_knowledge_messages(
+                            payload.query, history, active_documents=active_filenames
+                        )
+                        async for token in llm.stream(
+                            gk_messages, max_tokens=settings.max_output_tokens
+                        ):
+                            if await request.is_disconnected():
+                                final_status = "stopped"
+                                break
+                            accumulated += token
+                            yield _sse_event("token", {"text": token})
+
+                        accumulated = sanitize_markdown(accumulated)
+                        citations = []
+                        grounding_verified = True
+                        yield _sse_event("citations", {"citations": []})
+                else:
+                    answer_source = "document_grounded"
                     yield _sse_event("status", {"stage": "generating", "trace_id": trace_id})
-                    gk_messages = build_general_knowledge_messages(payload.query, history)
+                    messages = build_rag_messages(payload.query, chunks, history)
                     async for token in llm.stream(
-                        gk_messages, max_tokens=settings.max_output_tokens
+                        messages, max_tokens=settings.max_output_tokens
                     ):
                         if await request.is_disconnected():
                             final_status = "stopped"
@@ -250,31 +311,14 @@ async def stream_chat(
                         yield _sse_event("token", {"text": token})
 
                     accumulated = sanitize_markdown(accumulated)
-                    citations = []
-                    grounding_verified = True
-                    yield _sse_event("citations", {"citations": []})
-            else:
-                answer_source = "document_grounded"
-                yield _sse_event("status", {"stage": "generating", "trace_id": trace_id})
-                messages = build_rag_messages(payload.query, chunks, history)
-                async for token in llm.stream(
-                    messages, max_tokens=settings.max_output_tokens
-                ):
-                    if await request.is_disconnected():
-                        final_status = "stopped"
-                        break
-                    accumulated += token
-                    yield _sse_event("token", {"text": token})
-
-                accumulated = sanitize_markdown(accumulated)
-                citations = validate_citations(accumulated, chunks)
-                cited_id_set = {c["chunk_id"] for c in citations}
-                cited_chunks = [c for c in chunks if c.chunk_id in cited_id_set]
-                verification = verify_answer_grounding(accumulated, cited_chunks)
-                grounding_verified = verification.grounding_verified
-                ungrounded_tokens = verification.ungrounded_tokens
-                verified_numbers_count = verification.verified_numbers_count
-                yield _sse_event("citations", {"citations": citations})
+                    citations = validate_citations(accumulated, chunks)
+                    cited_id_set = {c["chunk_id"] for c in citations}
+                    cited_chunks = [c for c in chunks if c.chunk_id in cited_id_set]
+                    verification = verify_answer_grounding(accumulated, cited_chunks)
+                    grounding_verified = verification.grounding_verified
+                    ungrounded_tokens = verification.ungrounded_tokens
+                    verified_numbers_count = verification.verified_numbers_count
+                    yield _sse_event("citations", {"citations": citations})
 
         except httpx.HTTPStatusError as exc:
             final_status = "error"
@@ -379,6 +423,120 @@ async def submit_feedback(
     }
 
 
+def _serialize_messages(rows: list[Message]) -> list[dict]:
+    return [
+        {
+            "id": str(m.id),
+            "role": m.role,
+            "content": m.content,
+            "rewritten_query": m.rewritten_query,
+            "citations": m.citations,
+            "grounding_warning": m.grounding_warning,
+            "status": m.status,
+            "trace_id": m.trace_id,
+            "created_at": m.created_at.isoformat(),
+        }
+        for m in rows
+    ]
+
+
+@router.get("/conversations")
+async def list_conversations(
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return paginated conversation summaries (lazy titles only, no full messages)."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    summary_rows = (
+        await session.execute(
+            select(
+                Message.conversation_id,
+                func.count(Message.id).label("message_count"),
+                func.max(Message.created_at).label("updated_at"),
+            )
+            .where(Message.tenant_id == tenant.id)
+            .group_by(Message.conversation_id)
+            .order_by(func.max(Message.created_at).desc())
+            .offset(offset)
+            .limit(limit + 1)
+        )
+    ).all()
+
+    has_more = len(summary_rows) > limit
+    page_rows = summary_rows[:limit]
+
+    if not page_rows:
+        return {"items": [], "has_more": False}
+
+    convo_ids = [r.conversation_id for r in page_rows]
+    user_msgs = (
+        await session.scalars(
+            select(Message)
+            .where(
+                Message.tenant_id == tenant.id,
+                Message.conversation_id.in_(convo_ids),
+                Message.role == "user",
+            )
+            .order_by(Message.created_at.asc())
+        )
+    ).all()
+
+    first_prompt_by_convo: dict[uuid.UUID, str] = {}
+    for m in user_msgs:
+        if m.conversation_id not in first_prompt_by_convo:
+            clean = " ".join(m.content.split())
+            first_prompt_by_convo[m.conversation_id] = (
+                clean[:60] + "..." if len(clean) > 60 else clean
+            )
+
+    return {
+        "items": [
+            {
+                "conversation_id": str(r.conversation_id),
+                "title": first_prompt_by_convo.get(r.conversation_id, "Untitled chat"),
+                "message_count": r.message_count,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else "",
+            }
+            for r in page_rows
+        ],
+        "has_more": has_more,
+    }
+
+
+@router.get("/conversations/latest")
+async def get_latest_conversation(
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return the most recent non-empty conversation and its messages for this tenant."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    latest_msg = await session.scalar(
+        select(Message)
+        .where(Message.tenant_id == tenant.id)
+        .order_by(Message.created_at.desc())
+        .limit(1)
+    )
+    if not latest_msg:
+        return {"conversation_id": None, "messages": []}
+
+    rows = (
+        await session.scalars(
+            select(Message)
+            .where(
+                Message.conversation_id == latest_msg.conversation_id,
+                Message.tenant_id == tenant.id,
+            )
+            .order_by(Message.created_at.asc())
+        )
+    ).all()
+    return {
+        "conversation_id": str(latest_msg.conversation_id),
+        "messages": _serialize_messages(list(rows)),
+    }
+
+
 @router.get("/conversations/{conversation_id}/messages")
 async def get_conversation_messages(
     conversation_id: uuid.UUID,
@@ -397,17 +555,4 @@ async def get_conversation_messages(
             .order_by(Message.created_at.asc())
         )
     ).all()
-    return [
-        {
-            "id": str(m.id),
-            "role": m.role,
-            "content": m.content,
-            "rewritten_query": m.rewritten_query,
-            "citations": m.citations,
-            "grounding_warning": m.grounding_warning,
-            "status": m.status,
-            "trace_id": m.trace_id,
-            "created_at": m.created_at.isoformat(),
-        }
-        for m in rows
-    ]
+    return _serialize_messages(list(rows))

@@ -95,6 +95,51 @@ export async function listLLMProviders(): Promise<{
   return response.data;
 }
 
+export interface PersistedMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: CitationItem[];
+  grounding_warning: boolean;
+  status: string;
+  trace_id: string | null;
+}
+
+export interface ConversationSummary {
+  conversation_id: string;
+  title: string;
+  message_count: number;
+  updated_at: string;
+}
+
+export async function listConversations(
+  limit = 10,
+  offset = 0
+): Promise<{
+  items: ConversationSummary[];
+  has_more: boolean;
+}> {
+  const response = await api.get("/api/chat/conversations", {
+    params: { limit, offset },
+  });
+  return response.data;
+}
+
+export async function getLatestConversation(): Promise<{
+  conversation_id: string | null;
+  messages: PersistedMessage[];
+}> {
+  const response = await api.get("/api/chat/conversations/latest");
+  return response.data;
+}
+
+export async function getConversationMessages(
+  conversationId: string
+): Promise<PersistedMessage[]> {
+  const response = await api.get(`/api/chat/conversations/${conversationId}/messages`);
+  return response.data;
+}
+
 export async function submitFeedback(
   messageId: string,
   rating: "up" | "down",

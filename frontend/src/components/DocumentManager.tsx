@@ -32,6 +32,7 @@ export default function DocumentManager() {
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refreshDocuments = async () => {
@@ -59,7 +60,10 @@ export default function DocumentManager() {
       for (const jobId of pendingJobIds) {
         try {
           const updated = await getJobStatus(jobId);
-          setActiveJobs((prev) => ({ ...prev, [jobId]: updated }));
+          setActiveJobs((prev) => ({
+            ...prev,
+            [jobId]: { ...updated, filename: prev[jobId]?.filename },
+          }));
           if (updated.status === "indexed" || updated.status === "failed") {
             await refreshDocuments();
           }
@@ -87,6 +91,7 @@ export default function DocumentManager() {
               job_id: res.job_id!,
               document_id: res.document_id,
               document_version_id: res.document_version_id,
+              filename: file.name,
               status: res.status as IngestionJobStatus["status"],
               total_pages: 0,
               processed_pages: 0,
@@ -98,9 +103,11 @@ export default function DocumentManager() {
       }
       await refreshDocuments();
     } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Upload failed. Ensure file is PDF, DOCX, TXT, or PNG/JPEG/WEBP.";
+        axiosErr?.response?.data?.detail ||
+        axiosErr?.message ||
+        "Upload failed.";
       setUploadError(msg);
     } finally {
       setIsUploading(false);
@@ -108,8 +115,20 @@ export default function DocumentManager() {
   };
 
   const handleDelete = async (documentId: string) => {
-    await deleteDocument(documentId);
-    setDocuments((prev) => prev.filter((d) => d.id !== documentId));
+    if (deletingIds[documentId]) return;
+    setDeletingIds((prev) => ({ ...prev, [documentId]: true }));
+    try {
+      await deleteDocument(documentId);
+      setDocuments((prev) => prev.filter((d) => d.id !== documentId));
+    } catch {
+      setUploadError("Failed to delete document. Please try again.");
+    } finally {
+      setDeletingIds((prev) => {
+        const copy = { ...prev };
+        delete copy[documentId];
+        return copy;
+      });
+    }
   };
 
   const toggleVersions = async (documentId: string) => {
@@ -186,8 +205,8 @@ export default function DocumentManager() {
               key={job.job_id}
               className="flex items-center justify-between px-4 py-2.5 bg-white border border-zinc-200 rounded-xl text-xs"
             >
-              <span className="font-mono text-zinc-600">
-                Job {job.job_id.slice(0, 8)}
+              <span className="font-medium text-zinc-700 truncate">
+                {job.filename || `Document ${job.document_id.slice(0, 8)}`}
                 {job.total_pages > 0 ? ` (${job.processed_pages}/${job.total_pages} pages)` : ""}
               </span>
               <span
@@ -233,7 +252,9 @@ export default function DocumentManager() {
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <p className="font-semibold text-sm text-zinc-900 truncate">{doc.title}</p>
-                  <p className="text-xs text-zinc-400 truncate">{doc.filename}</p>
+                  {doc.filename !== doc.title && (
+                    <p className="text-xs text-zinc-400 truncate">{doc.filename}</p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span
@@ -263,10 +284,12 @@ export default function DocumentManager() {
                     Versions
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleDelete(doc.id)}
-                    className="text-xs px-2.5 py-1 border border-red-200 rounded-lg hover:bg-red-50 text-red-600"
+                    disabled={Boolean(deletingIds[doc.id])}
+                    className="text-xs px-2.5 py-1 border border-red-200 rounded-lg hover:bg-red-50 text-red-600 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    Delete
+                    {deletingIds[doc.id] ? "Deleting..." : "Delete"}
                   </button>
                 </div>
               </div>

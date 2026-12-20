@@ -22,6 +22,7 @@ export interface IngestionJobStatus {
   job_id: string;
   document_id: string;
   document_version_id: string;
+  filename?: string;
   status: "queued" | "parsing" | "ocr" | "chunking" | "embedding" | "indexed" | "failed";
   total_pages: number;
   processed_pages: number;
