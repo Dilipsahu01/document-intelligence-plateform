@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     anthropic_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
-    llm_fast_model: str = "gemini-2.5-flash-lite"
+    llm_fast_model: str = "gemini-flash-lite-latest"
     llm_vision_model: str = "gemini-2.5-flash"
     enable_vision_fallback: bool = True
 
