@@ -1,0 +1,340 @@
+"""Document upload, listing, and ingestion job status endpoints."""
+
+import uuid
+from arq.connections import ArqRedis, RedisSettings, create_pool
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db.models import Document, DocumentVersion, IngestionJob, Tenant
+from app.db.session import get_db
+from app.services.cache import RedisCacheService, get_cache_service
+from app.services.deletion import hard_delete_document
+from app.services.ingestion.validator import FileValidationError, validate_upload
+from app.services.storage import ObjectStorageService, get_storage_service
+
+router = APIRouter(prefix="/api/documents", tags=["documents"])
+
+
+async def resolve_tenant(
+    session: AsyncSession,
+    x_tenant_id: str | None = None,
+) -> Tenant:
+    """Resolve tenant by UUID/slug or fall back to the default local tenant."""
+    if x_tenant_id:
+        try:
+            tenant_uuid = uuid.UUID(x_tenant_id)
+            tenant = await session.get(Tenant, tenant_uuid)
+        except ValueError:
+            tenant = await session.scalar(select(Tenant).where(Tenant.slug == x_tenant_id))
+        if not tenant:
+            raise HTTPException(status_code=404, detail="Tenant not found.")
+        return tenant
+
+    tenant = await session.scalar(select(Tenant).where(Tenant.slug == "default"))
+    if not tenant:
+        await session.execute(
+            pg_insert(Tenant)
+            .values(id=uuid.uuid4(), name="Default Workspace", slug="default")
+            .on_conflict_do_nothing(index_elements=["slug"])
+        )
+        await session.commit()
+        tenant = await session.scalar(select(Tenant).where(Tenant.slug == "default"))
+    return tenant
+
+
+async def _get_arq_pool(request: Request) -> ArqRedis:
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        pool = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+        request.app.state.arq_pool = pool
+    return pool
+
+
+@router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
+async def upload_document(
+    request: Request,
+    file: UploadFile = File(...),
+    document_id: uuid.UUID | None = Form(None),
+    title: str | None = Form(None),
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+    storage: ObjectStorageService = Depends(get_storage_service),
+) -> dict:
+    """Validate, deduplicate, store in S3/MinIO, and enqueue async ingestion."""
+    settings = get_settings()
+    tenant = await resolve_tenant(session, x_tenant_id)
+
+    raw_bytes = await file.read()
+    filename = file.filename or "upload.bin"
+
+    try:
+        validated = validate_upload(
+            raw_bytes,
+            filename,
+            max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        )
+    except FileValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Per-tenant SHA-256 deduplication check
+    existing_version = await session.scalar(
+        select(DocumentVersion)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(
+            DocumentVersion.tenant_id == tenant.id,
+            DocumentVersion.content_hash == validated.content_hash,
+            Document.is_deleted.is_(False),
+        )
+    )
+    if existing_version:
+        existing_job = await session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.document_version_id == existing_version.id)
+            .order_by(IngestionJob.created_at.desc())
+        )
+        await session.commit()
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "deduplicated": True,
+                "document_id": str(existing_version.document_id),
+                "document_version_id": str(existing_version.id),
+                "version_number": existing_version.version_number,
+                "job_id": str(existing_job.id) if existing_job else None,
+                "status": existing_job.status if existing_job else existing_version.status,
+            },
+        )
+
+    # Resolve or create Document
+    if document_id is not None:
+        doc = await session.scalar(
+            select(Document).where(
+                Document.id == document_id,
+                Document.tenant_id == tenant.id,
+                Document.is_deleted.is_(False),
+            )
+        )
+        if not doc:
+            raise HTTPException(status_code=404, detail="Target document not found.")
+        max_ver = await session.scalar(
+            select(func.max(DocumentVersion.version_number)).where(
+                DocumentVersion.document_id == doc.id
+            )
+        )
+        next_version = (max_ver or 0) + 1
+    else:
+        doc = Document(
+            tenant_id=tenant.id,
+            title=(title or filename).strip(),
+            filename=filename,
+            mime_type=validated.mime_type,
+        )
+        session.add(doc)
+        await session.flush()
+        next_version = 1
+
+    storage_key = f"{tenant.id}/{doc.id}/v{next_version}/{filename}"
+    await storage.upload_bytes(storage_key, validated.data, validated.mime_type)
+
+    version = DocumentVersion(
+        document_id=doc.id,
+        tenant_id=tenant.id,
+        version_number=next_version,
+        content_hash=validated.content_hash,
+        storage_key=storage_key,
+        file_size_bytes=validated.size_bytes,
+        status="pending",
+    )
+    session.add(version)
+    await session.flush()
+
+    job = IngestionJob(
+        tenant_id=tenant.id,
+        document_id=doc.id,
+        document_version_id=version.id,
+        status="queued",
+    )
+    session.add(job)
+    await session.commit()
+
+    arq_pool = await _get_arq_pool(request)
+    await arq_pool.enqueue_job("process_ingestion_job", str(job.id))
+
+    return {
+        "deduplicated": False,
+        "document_id": str(doc.id),
+        "document_version_id": str(version.id),
+        "version_number": next_version,
+        "job_id": str(job.id),
+        "status": job.status,
+    }
+
+
+@router.get("")
+async def list_documents(
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """List all non-deleted documents for the current tenant."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    docs = (
+        await session.scalars(
+            select(Document)
+            .where(Document.tenant_id == tenant.id, Document.is_deleted.is_(False))
+            .order_by(Document.created_at.desc())
+        )
+    ).all()
+    await session.commit()
+
+    results = []
+    for doc in docs:
+        latest_job = await session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.document_id == doc.id)
+            .order_by(IngestionJob.created_at.desc())
+        )
+        results.append(
+            {
+                "id": str(doc.id),
+                "title": doc.title,
+                "filename": doc.filename,
+                "mime_type": doc.mime_type,
+                "active_version_id": str(doc.active_version_id) if doc.active_version_id else None,
+                "status": latest_job.status if latest_job else "pending",
+                "created_at": doc.created_at.isoformat(),
+            }
+        )
+    return results
+
+
+@router.get("/jobs/{job_id}")
+async def get_job_status(
+    job_id: uuid.UUID,
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return stage-level progress for an ingestion job."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    job = await session.scalar(
+        select(IngestionJob).where(
+            IngestionJob.id == job_id,
+            IngestionJob.tenant_id == tenant.id,
+        )
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Ingestion job not found.")
+    return {
+        "job_id": str(job.id),
+        "document_id": str(job.document_id),
+        "document_version_id": str(job.document_version_id),
+        "status": job.status,
+        "total_pages": job.total_pages,
+        "processed_pages": job.processed_pages,
+        "attempt_count": job.attempt_count,
+        "error_message": job.error_message,
+    }
+
+
+@router.get("/{document_id}/versions")
+async def list_document_versions(
+    document_id: uuid.UUID,
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """List all versions of a document for the current tenant."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    doc = await session.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.tenant_id == tenant.id,
+            Document.is_deleted.is_(False),
+        )
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    versions = (
+        await session.scalars(
+            select(DocumentVersion)
+            .where(DocumentVersion.document_id == doc.id)
+            .order_by(DocumentVersion.version_number.desc())
+        )
+    ).all()
+    return [
+        {
+            "id": str(v.id),
+            "version_number": v.version_number,
+            "status": v.status,
+            "page_count": v.page_count,
+            "file_size_bytes": v.file_size_bytes,
+            "is_active": v.id == doc.active_version_id,
+            "created_at": v.created_at.isoformat(),
+        }
+        for v in versions
+    ]
+
+
+@router.post("/{document_id}/versions/{version_id}/activate")
+async def activate_document_version(
+    document_id: uuid.UUID,
+    version_id: uuid.UUID,
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+    cache: RedisCacheService = Depends(get_cache_service),
+) -> dict:
+    """Atomically switch active_version_id and invalidate document cache."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    doc = await session.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.tenant_id == tenant.id,
+            Document.is_deleted.is_(False),
+        )
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    version = await session.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.id == version_id,
+            DocumentVersion.document_id == doc.id,
+            DocumentVersion.status == "indexed",
+        )
+    )
+    if not version:
+        raise HTTPException(status_code=404, detail="Indexed document version not found.")
+
+    doc.active_version_id = version.id
+    await session.commit()
+    await cache.invalidate_document(tenant.id, doc.id)
+    return {
+        "document_id": str(doc.id),
+        "active_version_id": str(version.id),
+        "version_number": version.version_number,
+    }
+
+
+@router.delete("/{document_id}")
+async def delete_document(
+    document_id: uuid.UUID,
+    x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
+    session: AsyncSession = Depends(get_db),
+    storage: ObjectStorageService = Depends(get_storage_service),
+    cache: RedisCacheService = Depends(get_cache_service),
+) -> dict:
+    """Hard-delete a document, its versions, chunks, MinIO objects, and cached results."""
+    tenant = await resolve_tenant(session, x_tenant_id)
+    result = await hard_delete_document(
+        session,
+        tenant_id=tenant.id,
+        document_id=document_id,
+        storage=storage,
+        cache=cache,
+    )
+    if not result["deleted"]:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return result
