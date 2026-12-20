@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     cors_origins: str = "http://localhost:3000"
     rate_limit_requests_per_minute: int = 30
+    max_output_tokens: int = 1024
     max_upload_size_mb: int = 50
     port: int = 8001
 

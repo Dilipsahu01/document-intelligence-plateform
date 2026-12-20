@@ -26,6 +26,7 @@ export default function ChatSection() {
   const [downvoteIdx, setDownvoteIdx] = useState<number | null>(null);
   const [providers, setProviders] = useState<LLMProviderOption[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>("gemini");
+  const [strictDocOnly, setStrictDocOnly] = useState<boolean>(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -107,6 +108,7 @@ export default function ChatSection() {
                 updated[updated.length - 1] = {
                   ...last,
                   id: payload.message_id,
+                  answer_source: payload.answer_source,
                   grounding_verified: payload.grounding_verified,
                   ungrounded_tokens: payload.ungrounded_tokens,
                   verified_numbers_count: payload.verified_numbers_count,
@@ -125,7 +127,8 @@ export default function ChatSection() {
           },
         },
         controller.signal,
-        selectedProvider
+        selectedProvider,
+        strictDocOnly
       );
     } catch (err: unknown) {
       if ((err as { name?: string })?.name !== "AbortError") {
@@ -227,27 +230,36 @@ export default function ChatSection() {
                 {msg.role === "assistant" && msg.id && (
                   <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2 flex-wrap">
-                      {msg.grounding_verified === true &&
-                        (msg.verified_numbers_count ?? 0) > 0 && (
+                      {msg.answer_source === "document_grounded" &&
+                        msg.grounding_verified === true && (
                           <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
-                            Verified Numbers ({msg.verified_numbers_count})
+                            Verified from Documents
+                            {(msg.verified_numbers_count ?? 0) > 0
+                              ? ` (${msg.verified_numbers_count})`
+                              : ""}
                           </span>
                         )}
-                      {msg.grounding_verified === false && (
-                        <span
-                          className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium"
-                          title={
-                            msg.ungrounded_tokens?.length
-                              ? `Ungrounded: ${msg.ungrounded_tokens.join(", ")}`
-                              : undefined
-                          }
-                        >
-                          Low Confidence — Verify Source
-                          {msg.ungrounded_tokens?.length
-                            ? ` (${msg.ungrounded_tokens.slice(0, 3).join(", ")})`
-                            : ""}
+                      {msg.answer_source === "general_knowledge" && (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                          General AI Explanation — Not in Documents
                         </span>
                       )}
+                      {msg.answer_source === "document_grounded" &&
+                        msg.grounding_verified === false && (
+                          <span
+                            className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium"
+                            title={
+                              msg.ungrounded_tokens?.length
+                                ? `Ungrounded: ${msg.ungrounded_tokens.join(", ")}`
+                                : undefined
+                            }
+                          >
+                            Low Confidence — Verify Source
+                            {msg.ungrounded_tokens?.length
+                              ? ` (${msg.ungrounded_tokens.slice(0, 3).join(", ")})`
+                              : ""}
+                          </span>
+                        )}
                       {msg.status === "abstained" && (
                         <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 font-medium">
                           Low-confidence abstention
@@ -354,33 +366,52 @@ export default function ChatSection() {
           e.preventDefault();
           handleSend(input);
         }}
-        className="p-4 bg-white border-t border-zinc-200 flex gap-2"
+        className="p-4 bg-white border-t border-zinc-200 space-y-2.5"
       >
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about your documents..."
-          disabled={isStreaming}
-          className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm text-zinc-900"
-        />
-        {isStreaming ? (
-          <button
-            type="button"
-            onClick={handleStop}
-            className="px-4 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700"
-          >
-            Stop
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={!input.trim()}
-            className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold disabled:bg-zinc-300"
-          >
-            Send
-          </button>
-        )}
+        <div className="flex items-center justify-between text-xs text-zinc-500">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={strictDocOnly}
+              onChange={(e) => setStrictDocOnly(e.target.checked)}
+              disabled={isStreaming}
+              className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span className="font-medium text-zinc-700">Strict Doc-Only Mode</span>
+          </label>
+          <span className="text-[11px] text-zinc-400">
+            {strictDocOnly
+              ? "Abstains if evidence is below threshold"
+              : "Allows labeled general AI fallback"}
+          </span>
+        </div>
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Ask about your documents..."
+            disabled={isStreaming}
+            className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm text-zinc-900"
+          />
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="px-4 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700"
+            >
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold disabled:bg-zinc-300"
+            >
+              Send
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );
