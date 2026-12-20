@@ -12,7 +12,7 @@ from app.services.providers.base import LLMProvider
 DEFAULT_MODELS: dict[str, dict[str, str]] = {
     "gemini": {
         "main": "gemini-2.5-flash",
-        "fast": "gemini-2.5-flash-lite",
+        "fast": "gemini-flash-lite-latest",
         "vision": "gemini-2.5-flash",
     },
     "groq": {
