@@ -82,11 +82,41 @@ def chunk_blocks(
     max_chars: int = 800,
     overlap: int = 120,
 ) -> list[ChunkCandidate]:
-    """Convert parsed blocks into structure-aware chunks with provenance."""
+    """Convert parsed blocks into structure-aware chunks, coalescing small same-page blocks."""
     candidates: list[ChunkCandidate] = []
     idx = 0
 
+    # Coalesce consecutive prose/ocr blocks on the same page up to max_chars
+    coalesced: list[ParsedBlock] = []
     for block in blocks:
+        text = block.text.strip()
+        if not text:
+            continue
+        if (
+            coalesced
+            and block.block_type != "table"
+            and coalesced[-1].block_type == block.block_type
+            and coalesced[-1].page_number == block.page_number
+            and len(coalesced[-1].text) + len(text) + 1 <= max_chars
+        ):
+            prev = coalesced[-1]
+            sep = " " if len(text) <= 40 or len(prev.text.splitlines()[-1]) <= 40 else "\n"
+            prev.text = prev.text + sep + text
+            prev.low_confidence_scan = prev.low_confidence_scan or block.low_confidence_scan
+        else:
+            coalesced.append(
+                ParsedBlock(
+                    text=text,
+                    block_type=block.block_type,
+                    page_number=block.page_number,
+                    bbox=block.bbox,
+                    confidence=block.confidence,
+                    used_ocr=block.used_ocr,
+                    low_confidence_scan=block.low_confidence_scan,
+                )
+            )
+
+    for block in coalesced:
         text = block.text.strip()
         if not text:
             continue
