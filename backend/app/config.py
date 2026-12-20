@@ -1,0 +1,63 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the API server and ARQ worker."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Database
+    database_url: str = "postgresql+asyncpg://docintel:docintel@localhost:5432/docintel"
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Object Storage (S3 / MinIO / R2)
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key_id: str = "minioadmin"
+    s3_secret_access_key: str = "minioadmin"
+    s3_bucket_name: str = "documents"
+    s3_region: str = "us-east-1"
+
+    # Cloud LLM Providers (gemini | groq | anthropic)
+    llm_provider: str = "gemini"
+    llm_api_key: str = ""
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    anthropic_api_key: str = ""
+    llm_model: str = "gemini-2.5-flash"
+    llm_fast_model: str = "gemini-2.5-flash-lite"
+    llm_vision_model: str = "gemini-2.5-flash"
+    enable_vision_fallback: bool = True
+
+    # Cloud Embedding Provider
+    embedding_provider: str = "jina"
+    embedding_api_key: str = ""
+    embedding_model: str = "jina-embeddings-v3"
+    embedding_dimensions: int = 1024
+
+    # Cloud Reranker Provider
+    rerank_provider: str = "jina"
+    rerank_api_key: str = ""
+    rerank_model: str = "jina-reranker-v2-base-multilingual"
+    rerank_confidence_threshold: float = 0.25
+
+    # App & Security
+    environment: str = "development"
+    cors_origins: str = "http://localhost:3000"
+    rate_limit_requests_per_minute: int = 30
+    max_upload_size_mb: int = 50
+    port: int = 8001
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
