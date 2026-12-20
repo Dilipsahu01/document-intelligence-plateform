@@ -186,7 +186,10 @@ async def stream_chat(
                 chunks = [RetrievedChunk(**item) for item in cached]
                 top_rerank_score = chunks[0].rerank_score if chunks else None
             else:
-                active_reranker = reranker if settings.rerank_api_key else None
+                is_rerank_override = get_rerank_provider in request.app.dependency_overrides
+                active_reranker = (
+                    reranker if (is_rerank_override or settings.rerank_api_key) else None
+                )
                 gate = await retrieve_with_confidence_gate(
                     session,
                     tenant_id=tenant.id,
