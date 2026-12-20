@@ -1,11 +1,186 @@
-import axios from 'axios';
+import axios from "axios";
+import type {
+  CitationItem,
+  DocumentItem,
+  DocumentVersionItem,
+  IngestionJobStatus,
+  LLMProviderOption,
+} from "@/types/document";
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export const api = axios.create({
-  baseURL: 'http://localhost:8000/api/',
+  baseURL: API_BASE_URL,
 });
 
-// MAKE SURE 'export' IS HERE
-export const askChat = async (query: string) => {
-  const response = await api.post('chat/', { query });
+export async function uploadDocument(
+  file: File,
+  documentId?: string
+): Promise<{
+  deduplicated: boolean;
+  document_id: string;
+  document_version_id: string;
+  version_number: number;
+  job_id: string | null;
+  status: string;
+}> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (documentId) {
+    formData.append("document_id", documentId);
+  }
+  const response = await api.post("/api/documents/upload", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
   return response.data;
+}
+
+export async function listDocuments(): Promise<DocumentItem[]> {
+  const response = await api.get("/api/documents");
+  return response.data;
+}
+
+export async function getJobStatus(jobId: string): Promise<IngestionJobStatus> {
+  const response = await api.get(`/api/documents/jobs/${jobId}`);
+  return response.data;
+}
+
+export async function listDocumentVersions(
+  documentId: string
+): Promise<DocumentVersionItem[]> {
+  const response = await api.get(`/api/documents/${documentId}/versions`);
+  return response.data;
+}
+
+export async function activateDocumentVersion(
+  documentId: string,
+  versionId: string
+): Promise<void> {
+  await api.post(`/api/documents/${documentId}/versions/${versionId}/activate`);
+}
+
+export async function deleteDocument(documentId: string): Promise<void> {
+  await api.delete(`/api/documents/${documentId}`);
+}
+
+export type StreamEventHandler = {
+  onStatus?: (stage: string, rewrittenQuery?: string) => void;
+  onToken?: (token: string) => void;
+  onCitations?: (citations: CitationItem[]) => void;
+  onAbstention?: (payload: {
+    message: string;
+    top_score: number | null;
+    threshold: number;
+  }) => void;
+  onDone?: (payload: {
+    message_id: string;
+    conversation_id: string;
+    status: string;
+    grounding_verified: boolean;
+    ungrounded_tokens: string[];
+    verified_numbers_count: number;
+    grounding_warning: boolean;
+    trace_id: string;
+  }) => void;
+  onError?: (detail: string, retryAfter?: number) => void;
 };
+
+export async function listLLMProviders(): Promise<{
+  default: string;
+  providers: LLMProviderOption[];
+}> {
+  const response = await api.get("/api/chat/providers");
+  return response.data;
+}
+
+export async function submitFeedback(
+  messageId: string,
+  rating: "up" | "down",
+  reasonCode?: string
+): Promise<void> {
+  await api.post("/api/chat/feedback", {
+    message_id: messageId,
+    rating,
+    reason_code: reasonCode,
+  });
+}
+
+export async function streamChat(
+  query: string,
+  conversationId: string | null,
+  handlers: StreamEventHandler,
+  signal?: AbortSignal,
+  llmProvider?: string
+): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query,
+      conversation_id: conversationId,
+      llm_provider: llmProvider || undefined,
+    }),
+    signal,
+  });
+
+  if (response.status === 429) {
+    const retryAfter = Number(response.headers.get("Retry-After") || "60");
+    handlers.onError?.("Rate limit exceeded. Please wait before retrying.", retryAfter);
+    return;
+  }
+
+  if (!response.ok || !response.body) {
+    let detail = `Server error (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.detail) detail = errJson.detail;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    handlers.onError?.(detail);
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+
+    for (const part of parts) {
+      const lines = part.split("\n");
+      let eventType = "message";
+      let dataStr = "";
+      for (const line of lines) {
+        if (line.startsWith("event: ")) {
+          eventType = line.slice(7).trim();
+        } else if (line.startsWith("data: ")) {
+          dataStr = line.slice(6).trim();
+        }
+      }
+      if (!dataStr) continue;
+      const payload = JSON.parse(dataStr);
+
+      if (eventType === "status") {
+        handlers.onStatus?.(payload.stage, payload.rewritten_query);
+      } else if (eventType === "token") {
+        handlers.onToken?.(payload.text || "");
+      } else if (eventType === "citations") {
+        handlers.onCitations?.(payload.citations || []);
+      } else if (eventType === "low_confidence_abstention") {
+        handlers.onAbstention?.(payload);
+      } else if (eventType === "done") {
+        handlers.onDone?.(payload);
+      } else if (eventType === "error") {
+        handlers.onError?.(payload.detail || "Streaming error");
+      }
+    }
+  }
+}

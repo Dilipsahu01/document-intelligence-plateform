@@ -1,43 +1,113 @@
 # Document Intelligence Platform
 
-A full-stack ecosystem designed to transform unstructured book data into searchable, actionable insights using Retrieval-Augmented Generation (RAG).
+A cloud-native, multi-tenant Retrieval-Augmented Generation (RAG) platform for multi-format document ingestion (`PDF`, `DOCX`, `TXT`, `PNG`), hybrid retrieval (`pgvector` + `tsvector`), cloud cross-encoder reranking, deterministic number-grounding verification, and Server-Sent Events (SSE) streaming chat with verified citations.
 
-## Overview
-The Document Intelligence Platform automates the process of book data collection and utilizes Large Language Models (LLMs) to provide semantic search, automated summaries, and sentiment analysis. The system is designed with a decoupled architecture, prioritizing data privacy through local LLM integration.
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Next.js 16 + Tailwind CSS (Vercel)"] -->|Upload / SSE Stream| API["FastAPI API (Render)"]
+    API -->|Enqueue Job| Redis["Upstash Redis (TLS: Queue, Cache, Rate Limit)"]
+    API -->|Raw File| S3["Supabase Storage (S3 Path-Style)"]
+    Redis -->|Dequeue| Worker["ARQ Worker + Tesseract 5 OCR (Render)"]
+    Worker -->|Download & Parse| S3
+    Worker -->|Embed Chunks| Jina["Jina AI (Embeddings v3 & Reranker v2)"]
+    Worker -->|Store Vectors & FTS| PG["Supabase PostgreSQL (pgvector + tsvector)"]
+    API -->|Hybrid RRF + Rerank| PG
+    API -->|Rerank| Jina
+    API -->|Stream Grounded Answer| Groq["Groq Cloud LLM"]
+```
+
+---
 
 ## Technical Stack
-* **Frontend:** Next.js, Tailwind CSS, TypeScript
-* **Backend:** Django REST Framework (DRF)
-* **Database:** MySQL (Relational Metadata), ChromaDB (Vector Store)
-* **AI/ML:** RAG Pipeline, LM Studio (Local LLM), Selenium (Automated Scraping)
 
-## Key Features
-* **Automated Data Ingestion:** Utilizes Selenium to scrape and normalize book data from external sources.
-* **Retrieval-Augmented Generation:** A context-aware interface for querying the library with responses grounded in the source text.
-* **Automated AI Insights:** Generates high-level summaries, genre classifications, and sentiment arc analysis.
-* **Privacy-Centric Architecture:** Supports local LLM hosting via LM Studio to ensure data sovereignty.
+* **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4
+* **Backend API:** FastAPI, SQLAlchemy Async (`asyncpg`), Alembic, `uv`
+* **Worker & Ingestion:** ARQ (Redis async worker), PyMuPDF (`find_tables()` and layout block extraction), `python-docx`, `python-magic` (magic-byte sniffing), `pytesseract` (Tesseract 5 OCR with 2x bicubic upscaling and autocontrast)
+* **Database & Vectors:** PostgreSQL with `pgvector` (HNSW cosine index) and `tsvector` (GIN full-text index)
+* **Cache, Rate Limiting & Storage:** Upstash Redis (TLS, tag-invalidated query cache and sliding-window rate limiter), Supabase Storage (S3-compatible path-style endpoint)
+* **Cloud AI Providers:** Abstract provider interfaces (`LLMProvider`, `EmbeddingProvider`, `RerankProvider`) supporting Groq (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`), Gemini, Jina AI (`jina-embeddings-v3`, `jina-reranker-v2-base-multilingual`), and Cohere via environment configuration
 
-## Project Structure
-* `/backend`: Contains the Django API, AI service layer, and vector database management.
-* `/frontend`: Contains the Next.js application, dashboard components, and chat interface.
+---
 
-## Installation and Setup
+## Runtime Accuracy Guardrails & Lifecycle Management
 
-### Backend
-1. Navigate to the backend directory and install dependencies:
-   `pip install -r requirements.txt`
-2. Configure the `.env` file with database credentials and LM Studio endpoint details.
-3. Execute database migrations:
-   `python manage.py migrate`
-4. Start the development server:
-   `python manage.py runserver`
+1. **Tiered Ingestion, Versioning & Deduplication:**
+   * Magic-byte validation (`python-magic`), per-tenant SHA-256 deduplication, atomic `v1 -> v2` `active_version_id` pointer switching, and chunk-hash embedding reuse across document versions.
+   * Structured PDF and Markdown table extraction (`block_type="table"`) with header-preserving row splitting.
+   * Hard-deletion saga (`DELETE /api/documents/{id}`) with immediate query-time tombstones, Redis tag invalidation, S3 object deletion, and residual chunk verification.
+2. **Retrieval Confidence Gate & Multi-Query Retry:**
+   * Evaluates the top reranker score against `RERANK_CONFIDENCE_THRESHOLD` (`0.25` default); triggers a two-query expansion via `LLM_FAST_MODEL` when below threshold, or emits a `low_confidence_abstention` SSE event if evidence remains weak.
+3. **Deterministic Number & Entity Grounding Verifier:**
+   * Extracts currencies, percentages, dates, and uppercase identifiers from generated responses and verifies verbatim presence in cited `[chunk_N]` passages (`grounding_verified`, `ungrounded_tokens`, `verified_numbers_count`).
+4. **Prompt-Injection Defense & Feedback Cache-Busting:**
+   * Wraps retrieved passages in `<untrusted_context>` delimiters, sanitizes external markdown links and images, and exposes `POST /api/chat/feedback` to purge downvoted queries from Redis cache while logging traces for `eval/export_failures.py`.
 
-### Frontend
-1. Navigate to the frontend directory and install dependencies:
-   `npm install`
-2. Start the development server:
-   `npm run dev`
+---
 
-## Author
-**Dilip Sahu** Bachelor of Technology in Computer Science and Engineering  
-National Institute of Technology (NIT) Mizoram
+## Benchmark & Load Evaluation
+
+### 42-Question Stratified Industry Evaluation
+
+A **42-question stratified evaluation** was executed across three industry benchmarks—**FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables and narrative prose), and **DocVQA** (scanned document PNG images processed via Tesseract 5 OCR with Gemini Vision fallback)—against the live cloud stack (Supabase PostgreSQL `pgvector` + `tsvector`, Upstash Redis, Jina Embeddings v3, Jina Reranker v2, and Gemini 2.5 Flash).
+
+| Benchmark | N | Dense R@5 | Dense MRR | Hybrid+Rerank R@5 | Hybrid+Rerank MRR | Numeric/Span Match | LLM-Judge Correct | Grounding Pass Rate | p50 Latency | p90 Latency | p95 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **FinanceBench** | 12 | `1.000` | `1.000` | `1.000` | **`1.000`** | `33.3%` | `33.3%` | `58.3%` | `4030 ms` | `4596 ms` | `5525 ms` |
+| **TAT-QA** | 15 | `1.000` | `1.000` | `1.000` | `0.950` | **`66.7%`** | **`66.7%`** | `66.7%` | `3895 ms` | `4733 ms` | `4876 ms` |
+| **DocVQA** | 15 | `0.800` | `0.756` | `0.800` | **`0.800`** | `46.7%` | `46.7%` | **`100.0%`** | `5041 ms` | `7191 ms` | `7498 ms` |
+| **Overall** | 42 | `0.929` | `0.913` | `0.929` | **`0.911`** | `50.0%` | `50.0%` | **`76.2%`** | **`4030 ms`** | **`5654 ms`** | **`6031 ms`** |
+
+### 42-Question Golden Regression Suite (`eval/run_eval.py --cloud`)
+
+| Mode | Recall@5 | MRR | NDCG@5 | Abstention Accuracy |
+| :--- | :---: | :---: | :---: | :---: |
+| Dense-Only (`pgvector`) | `1.000` | `0.926` | `0.945` | `1.000` |
+| **Hybrid (`pgvector` + `tsvector` RRF) + Jina Reranker** | **`1.000`** | **`1.000`** | **`1.000`** | **`1.000`** |
+
+### Locust Mixed-Workload Load Test (`loadtest/locustfile.py`)
+
+* `GET /health`: `1 ms` median
+* `POST /api/chat/stream`: `960 ms` median / `2700 ms` p95
+* `POST /api/documents/upload`: `2600 ms` median / `2700 ms` p95
+
+---
+
+## Local Development & Deployment
+
+### Local Setup (`uv` + Docker Compose)
+
+```bash
+cp .env.example backend/.env
+docker compose up --build -d postgres redis minio
+
+cd backend
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+uv run arq app.worker.WorkerSettings
+```
+
+```bash
+cd frontend
+npm ci
+npm run build
+npm run start
+```
+
+### Verification & Evaluation
+
+```bash
+cd backend
+uv run pytest -v
+uv run python ../eval/run_eval.py --cloud
+uv run python ../eval/run_industry_benchmarks.py --cleanup
+```
+
+### Cloud Deployment (Render + Vercel)
+
+* **Backend API & Worker:** Defined in [render.yaml](render.yaml) as two Docker Web Services (`docintel-api` and `docintel-worker` with `/health` probes).
+* **Frontend:** Deploy `frontend/` to Vercel with `NEXT_PUBLIC_API_URL` configured to the deployed `docintel-api` URL.

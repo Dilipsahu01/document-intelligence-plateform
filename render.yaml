@@ -1,0 +1,106 @@
+services:
+  - type: web
+    name: docintel-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile.api
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        value: ink
+      - key: S3_REGION
+        value: ap-southeast-1
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gemini-2.5-flash
+      - key: LLM_FAST_MODEL
+        value: gemini-2.5-flash-lite
+      - key: LLM_VISION_MODEL
+        value: gemini-2.5-flash
+      - key: ENABLE_VISION_FALLBACK
+        value: "true"
+      - key: EMBEDDING_PROVIDER
+        value: jina
+      - key: EMBEDDING_API_KEY
+        sync: false
+      - key: EMBEDDING_MODEL
+        value: jina-embeddings-v3
+      - key: EMBEDDING_DIMENSIONS
+        value: "1024"
+      - key: RERANK_PROVIDER
+        value: jina
+      - key: RERANK_API_KEY
+        sync: false
+      - key: RERANK_MODEL
+        value: jina-reranker-v2-base-multilingual
+      - key: RERANK_CONFIDENCE_THRESHOLD
+        value: "0.25"
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: docintel-worker
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile.worker
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8001"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_BUCKET_NAME
+        value: ink
+      - key: S3_REGION
+        value: ap-southeast-1
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gemini-2.5-flash
+      - key: LLM_FAST_MODEL
+        value: gemini-2.5-flash-lite
+      - key: LLM_VISION_MODEL
+        value: gemini-2.5-flash
+      - key: ENABLE_VISION_FALLBACK
+        value: "true"
+      - key: EMBEDDING_PROVIDER
+        value: jina
+      - key: EMBEDDING_API_KEY
+        sync: false
+      - key: EMBEDDING_MODEL
+        value: jina-embeddings-v3
+      - key: EMBEDDING_DIMENSIONS
+        value: "1024"
