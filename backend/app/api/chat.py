@@ -20,6 +20,7 @@ from app.services.cache import (
     get_rate_limiter,
 )
 from app.services.chat import (
+    build_general_knowledge_messages,
     build_rag_messages,
     rewrite_query,
     sanitize_markdown,
@@ -48,6 +49,7 @@ class ChatStreamRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     document_ids: list[uuid.UUID] | None = None
     llm_provider: str | None = Field(None, pattern="^(gemini|groq|anthropic)$")
+    strict_doc_only: bool = False
 
 
 @router.get("/providers")
@@ -150,6 +152,7 @@ async def stream_chat(
     async def event_generator():
         accumulated = ""
         final_status = "completed"
+        answer_source = "document_grounded"
         citations: list[dict] = []
         retrieved_chunk_ids: list[str] = []
         top_rerank_score: float | None = None
@@ -215,26 +218,48 @@ async def stream_chat(
             retrieved_chunk_ids = [c.chunk_id for c in chunks]
 
             if not chunks or low_confidence:
-                abstention_msg = (
-                    "I could not find high-confidence evidence in your indexed documents "
-                    "to answer that reliably."
-                )
-                accumulated = abstention_msg
-                final_status = "abstained"
-                yield _sse_event(
-                    "low_confidence_abstention",
-                    {
-                        "message": abstention_msg,
-                        "top_score": top_rerank_score,
-                        "threshold": settings.rerank_confidence_threshold,
-                        "trace_id": trace_id,
-                    },
-                )
-                yield _sse_event("token", {"text": abstention_msg})
+                if payload.strict_doc_only:
+                    abstention_msg = (
+                        "I could not find high-confidence evidence in your indexed documents "
+                        "to answer that reliably."
+                    )
+                    accumulated = abstention_msg
+                    final_status = "abstained"
+                    answer_source = "abstained"
+                    yield _sse_event(
+                        "low_confidence_abstention",
+                        {
+                            "message": abstention_msg,
+                            "top_score": top_rerank_score,
+                            "threshold": settings.rerank_confidence_threshold,
+                            "trace_id": trace_id,
+                        },
+                    )
+                    yield _sse_event("token", {"text": abstention_msg})
+                else:
+                    answer_source = "general_knowledge"
+                    yield _sse_event("status", {"stage": "generating", "trace_id": trace_id})
+                    gk_messages = build_general_knowledge_messages(payload.query, history)
+                    async for token in llm.stream(
+                        gk_messages, max_tokens=settings.max_output_tokens
+                    ):
+                        if await request.is_disconnected():
+                            final_status = "stopped"
+                            break
+                        accumulated += token
+                        yield _sse_event("token", {"text": token})
+
+                    accumulated = sanitize_markdown(accumulated)
+                    citations = []
+                    grounding_verified = True
+                    yield _sse_event("citations", {"citations": []})
             else:
+                answer_source = "document_grounded"
                 yield _sse_event("status", {"stage": "generating", "trace_id": trace_id})
                 messages = build_rag_messages(payload.query, chunks, history)
-                async for token in llm.stream(messages):
+                async for token in llm.stream(
+                    messages, max_tokens=settings.max_output_tokens
+                ):
                     if await request.is_disconnected():
                         final_status = "stopped"
                         break
@@ -292,6 +317,7 @@ async def stream_chat(
                     "message_id": str(assistant_msg.id),
                     "conversation_id": str(convo.id),
                     "status": final_status,
+                    "answer_source": answer_source,
                     "grounding_verified": grounding_verified,
                     "ungrounded_tokens": ungrounded_tokens,
                     "verified_numbers_count": verified_numbers_count,
