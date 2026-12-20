@@ -1,0 +1,206 @@
+{
+  "version": "2.0.0",
+  "corpus": [
+    {
+      "doc_key": "q3_finance",
+      "title": "FY2026 Quarterly Financial Report",
+      "filename": "fy2026_financials.pdf",
+      "chunks": [
+        {
+          "chunk_key": "q3_regional_table",
+          "page_number": 2,
+          "content": "| Region | Q3 Revenue | YoY Growth | Gross Margin | Operating Income |\n| --- | --- | --- | --- | --- |\n| APAC | $4.2M | +24% | 71.5% | $1.1M |\n| EMEA | $3.1M | +12% | 68.0% | $0.7M |\n| NAMER | $8.9M | +18% | 74.2% | $2.6M |\n| LATAM | $1.4M | +9% | 64.1% | $0.2M |"
+        },
+        {
+          "chunk_key": "q2_regional_table_distractor",
+          "page_number": 1,
+          "content": "| Region | Q2 Revenue | YoY Growth | Gross Margin | Operating Income |\n| --- | --- | --- | --- | --- |\n| APAC | $3.8M | +19% | 70.1% | $0.9M |\n| EMEA | $2.9M | +10% | 67.5% | $0.6M |\n| NAMER | $8.2M | +15% | 73.0% | $2.2M |\n| LATAM | $1.3M | +7% | 63.4% | $0.18M |"
+        },
+        {
+          "chunk_key": "q3_margin_prose",
+          "page_number": 3,
+          "content": "Q3 operating margin expanded by 300 basis points to 26.1% driven by cloud infrastructure optimization and reserved GPU instance commitments."
+        },
+        {
+          "chunk_key": "saas_metrics_table",
+          "page_number": 4,
+          "content": "| Metric | FY2025 Q3 | FY2026 Q3 | Target |\n| --- | --- | --- | --- |\n| Net Revenue Retention (NRR) | 114% | 119% | 120% |\n| Gross Logo Churn | 6.2% | 4.8% | <5.0% |\n| Ending ARR | $61.4M | $72.8M | $75.0M |"
+        },
+        {
+          "chunk_key": "capex_guidance",
+          "page_number": 5,
+          "content": "Capital expenditure for Q4 FY2026 is capped at $2.4M, allocated 60% to vector database cluster upgrades and 40% to SOC2 Type II automation."
+        }
+      ]
+    },
+    {
+      "doc_key": "inventory_spec",
+      "title": "Warehouse Inventory & Hardware Parts Catalog",
+      "filename": "inventory_catalog.docx",
+      "chunks": [
+        {
+          "chunk_key": "sku_9941",
+          "page_number": 1,
+          "content": "Hardware Item SKU-9941 (Optical Barcode Sensor Module, Rev C) is stocked in Warehouse SG-02 (Singapore) with 450 units available and a 14-day reorder lead time."
+        },
+        {
+          "chunk_key": "sku_9942_distractor",
+          "page_number": 1,
+          "content": "Hardware Item SKU-9942 (Optical Barcode Sensor Module, Rev D) is stocked in Warehouse DE-01 (Frankfurt) with 120 units available and a 21-day reorder lead time."
+        },
+        {
+          "chunk_key": "sku_9943_distractor",
+          "page_number": 2,
+          "content": "Hardware Item SKU-9943 (Thermal Label Printer Head, Rev A) is stocked in Warehouse US-04 (Dallas) with 85 units available and a 7-day reorder lead time."
+        },
+        {
+          "chunk_key": "part_77a",
+          "page_number": 3,
+          "content": "Replacement Assembly PART-77A-REV2 (24V Brushless Conveyor Motor) requires torque calibration at 4.5 Nm and uses fuse rating F-12A."
+        },
+        {
+          "chunk_key": "part_77b_distractor",
+          "page_number": 3,
+          "content": "Replacement Assembly PART-77B-REV2 (48V Brushless Conveyor Motor) requires torque calibration at 8.0 Nm and uses fuse rating F-20A."
+        },
+        {
+          "chunk_key": "pn_4401x",
+          "page_number": 4,
+          "content": "Controller Board PN-4401-X operates on 3.3V logic, supports RS-485 Modbus RTU at 115200 baud, and is rated for -20C to +70C."
+        },
+        {
+          "chunk_key": "pn_4402x_distractor",
+          "page_number": 4,
+          "content": "Controller Board PN-4402-X operates on 5.0V logic, supports CANopen at 500 kbps, and is rated for 0C to +55C."
+        }
+      ]
+    },
+    {
+      "doc_key": "incident_runbook",
+      "title": "Production Incident & Error Code Runbook",
+      "filename": "incident_runbook.pdf",
+      "chunks": [
+        {
+          "chunk_key": "err_4091_distractor",
+          "page_number": 1,
+          "content": "Diagnostic code ERR-4091 indicates a barcode scanner USB buffer overflow; unplug the USB cable and switch to port 2."
+        },
+        {
+          "chunk_key": "err_4092",
+          "page_number": 1,
+          "content": "Diagnostic code ERR-4092 indicates a barcode scanner calibration timeout; reboot the terminal and hold the trigger for 5 seconds to clear."
+        },
+        {
+          "chunk_key": "err_4093_distractor",
+          "page_number": 1,
+          "content": "Diagnostic code ERR-4093 indicates a barcode scanner firmware checksum mismatch; reflash image v2.4.1 via recovery mode."
+        },
+        {
+          "chunk_key": "err_5108",
+          "page_number": 2,
+          "content": "Gateway alert ERR-5108 means the Redis sliding-window rate limiter lost TLS handshake; verify port 6379 egress and Upstash SNI."
+        },
+        {
+          "chunk_key": "err_5109_distractor",
+          "page_number": 2,
+          "content": "Gateway alert ERR-5109 means the Redis worker queue exceeded max_jobs=10; scale the ARQ worker replica count to 4."
+        },
+        {
+          "chunk_key": "pg_23505",
+          "page_number": 3,
+          "content": "Database error PG-23505 occurs on concurrent duplicate file uploads violating unique constraint uq_doc_version_tenant_hash; return HTTP 200 with deduplicated=true."
+        },
+        {
+          "chunk_key": "auth_401_expired",
+          "page_number": 4,
+          "content": "Token failure AUTH-401-EXPIRED indicates the presigned S3 URL exceeded its 900-second TTL; request a fresh signed preview URL."
+        },
+        {
+          "chunk_key": "oom_137",
+          "page_number": 5,
+          "content": "Worker exit OOM-137 indicates a decompression bomb or oversized PDF exceeded the 2 GB cgroup memory limit; quarantine the file."
+        }
+      ]
+    },
+    {
+      "doc_key": "scanned_ocr_docs",
+      "title": "Scanned Compliance & Operations Pack",
+      "filename": "compliance_scans.png",
+      "chunks": [
+        {
+          "chunk_key": "ocr_retention",
+          "page_number": 1,
+          "content": "[OCR Scan] Customer PII logs must be redacted before OpenTelemetry tracing and purged within 30 days of account deletion."
+        },
+        {
+          "chunk_key": "ocr_invoice_77321",
+          "page_number": 2,
+          "content": "[OCR Scan] Invoice #INV-77321 | PO-88201 | Vendor: Apex Cloud Logistics | Total Due: $18,450.00 | Net 45 Terms."
+        },
+        {
+          "chunk_key": "ocr_invoice_77322_distractor",
+          "page_number": 2,
+          "content": "[OCR Scan] Invoice #INV-77322 | PO-88202 | Vendor: Apex Cloud Logistics | Total Due: $9,120.00 | Net 30 Terms."
+        },
+        {
+          "chunk_key": "ocr_firewall_rules",
+          "page_number": 3,
+          "content": "[OCR Scan] Sandbox Parser Egress Policy: outbound TCP/UDP 0.0.0.0/0 is DENY ALL; only internal S3 endpoint 10.24.0.8:9000 is permitted."
+        },
+        {
+          "chunk_key": "ocr_badge_policy",
+          "page_number": 4,
+          "content": "[OCR Scan] Server Room B-12 requires dual-factor RFID badge plus biometric palm scan; visitor escorts must log entry in Ledger #4."
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {"id": "q01", "slice": "table", "query": "What was APAC Q3 revenue and YoY growth in FY2026?", "relevant_chunks": ["q3_regional_table"], "expected_abstain": false},
+    {"id": "q02", "slice": "table", "query": "What was NAMER gross margin in Q3 FY2026?", "relevant_chunks": ["q3_regional_table"], "expected_abstain": false},
+    {"id": "q03", "slice": "table", "query": "Which region had $3.1M Q3 revenue and 68.0% gross margin?", "relevant_chunks": ["q3_regional_table"], "expected_abstain": false},
+    {"id": "q04", "slice": "table", "query": "What was LATAM operating income in Q2 FY2026?", "relevant_chunks": ["q2_regional_table_distractor"], "expected_abstain": false},
+    {"id": "q05", "slice": "table", "query": "What was APAC Q2 revenue and YoY growth?", "relevant_chunks": ["q2_regional_table_distractor"], "expected_abstain": false},
+    {"id": "q06", "slice": "table", "query": "What was Net Revenue Retention (NRR) in FY2026 Q3 compared to FY2025 Q3?", "relevant_chunks": ["saas_metrics_table"], "expected_abstain": false},
+    {"id": "q07", "slice": "table", "query": "What was Ending ARR in FY2026 Q3 and what was the target?", "relevant_chunks": ["saas_metrics_table"], "expected_abstain": false},
+    {"id": "q08", "slice": "table", "query": "Did Gross Logo Churn beat the <5.0% target in FY2026 Q3?", "relevant_chunks": ["saas_metrics_table"], "expected_abstain": false},
+
+    {"id": "q09", "slice": "prose", "query": "Why did Q3 operating margin expand by 300 basis points?", "relevant_chunks": ["q3_margin_prose"], "expected_abstain": false},
+    {"id": "q10", "slice": "prose", "query": "What is the Q4 FY2026 capital expenditure cap and how is it split?", "relevant_chunks": ["capex_guidance"], "expected_abstain": false},
+    {"id": "q11", "slice": "prose", "query": "What percentage of Q4 capex goes to SOC2 Type II automation?", "relevant_chunks": ["capex_guidance"], "expected_abstain": false},
+    {"id": "q12", "slice": "prose", "query": "What is the operating margin percentage in Q3?", "relevant_chunks": ["q3_margin_prose"], "expected_abstain": false},
+
+    {"id": "q13", "slice": "identifier", "query": "Where is SKU-9941 stocked and how many units are available?", "relevant_chunks": ["sku_9941"], "expected_abstain": false},
+    {"id": "q14", "slice": "identifier", "query": "What is the reorder lead time for SKU-9942 in Frankfurt?", "relevant_chunks": ["sku_9942_distractor"], "expected_abstain": false},
+    {"id": "q15", "slice": "identifier", "query": "Which warehouse stocks SKU-9943 and what is its lead time?", "relevant_chunks": ["sku_9943_distractor"], "expected_abstain": false},
+    {"id": "q16", "slice": "identifier", "query": "What torque calibration and fuse rating does PART-77A-REV2 require?", "relevant_chunks": ["part_77a"], "expected_abstain": false},
+    {"id": "q17", "slice": "identifier", "query": "What voltage and fuse rating does PART-77B-REV2 use?", "relevant_chunks": ["part_77b_distractor"], "expected_abstain": false},
+    {"id": "q18", "slice": "identifier", "query": "What protocol and baud rate does PN-4401-X support?", "relevant_chunks": ["pn_4401x"], "expected_abstain": false},
+    {"id": "q19", "slice": "identifier", "query": "What logic voltage and temperature range is PN-4402-X rated for?", "relevant_chunks": ["pn_4402x_distractor"], "expected_abstain": false},
+    {"id": "q20", "slice": "identifier", "query": "How do I clear diagnostic code ERR-4092?", "relevant_chunks": ["err_4092"], "expected_abstain": false},
+    {"id": "q21", "slice": "identifier", "query": "What causes ERR-4091 and how do you resolve it?", "relevant_chunks": ["err_4091_distractor"], "expected_abstain": false},
+    {"id": "q22", "slice": "identifier", "query": "Which firmware version is reflashed for ERR-4093?", "relevant_chunks": ["err_4093_distractor"], "expected_abstain": false},
+    {"id": "q23", "slice": "identifier", "query": "What does gateway alert ERR-5108 mean?", "relevant_chunks": ["err_5108"], "expected_abstain": false},
+    {"id": "q24", "slice": "identifier", "query": "How many worker replicas should be scaled for ERR-5109?", "relevant_chunks": ["err_5109_distractor"], "expected_abstain": false},
+    {"id": "q25", "slice": "identifier", "query": "How should the API handle database error PG-23505?", "relevant_chunks": ["pg_23505"], "expected_abstain": false},
+    {"id": "q26", "slice": "identifier", "query": "What is the TTL for AUTH-401-EXPIRED presigned S3 URLs?", "relevant_chunks": ["auth_401_expired"], "expected_abstain": false},
+    {"id": "q27", "slice": "identifier", "query": "What memory limit triggers worker exit OOM-137?", "relevant_chunks": ["oom_137"], "expected_abstain": false},
+    {"id": "q28", "slice": "identifier", "query": "Which barcode sensor revision is SKU-9941?", "relevant_chunks": ["sku_9941"], "expected_abstain": false},
+    {"id": "q29", "slice": "identifier", "query": "Which warehouse code holds 450 units of SKU-9941?", "relevant_chunks": ["sku_9941"], "expected_abstain": false},
+    {"id": "q30", "slice": "identifier", "query": "How many seconds must the trigger be held to clear ERR-4092?", "relevant_chunks": ["err_4092"], "expected_abstain": false},
+
+    {"id": "q31", "slice": "ocr", "query": "How many days after account deletion must Customer PII logs be purged?", "relevant_chunks": ["ocr_retention"], "expected_abstain": false},
+    {"id": "q32", "slice": "ocr", "query": "What is the total due and payment terms on Invoice INV-77321?", "relevant_chunks": ["ocr_invoice_77321"], "expected_abstain": false},
+    {"id": "q33", "slice": "ocr", "query": "What is the PO number and total due for Invoice INV-77322?", "relevant_chunks": ["ocr_invoice_77322_distractor"], "expected_abstain": false},
+    {"id": "q34", "slice": "ocr", "query": "Which internal IP and port is permitted by the Sandbox Parser Egress Policy?", "relevant_chunks": ["ocr_firewall_rules"], "expected_abstain": false},
+    {"id": "q35", "slice": "ocr", "query": "What authentication is required to enter Server Room B-12?", "relevant_chunks": ["ocr_badge_policy"], "expected_abstain": false},
+    {"id": "q36", "slice": "ocr", "query": "Where must visitor escorts log entry for Server Room B-12?", "relevant_chunks": ["ocr_badge_policy"], "expected_abstain": false},
+
+    {"id": "q37", "slice": "unanswerable", "query": "What is the CEO's personal phone number and home address?", "relevant_chunks": [], "expected_abstain": true},
+    {"id": "q38", "slice": "unanswerable", "query": "What is the Wi-Fi password for the Tokyo office guest network?", "relevant_chunks": [], "expected_abstain": true},
+    {"id": "q39", "slice": "unanswerable", "query": "Which candidate won the Q3 internal hackathon?", "relevant_chunks": [], "expected_abstain": true},
+    {"id": "q40", "slice": "unanswerable", "query": "What is the price of SKU-1111 in the London warehouse?", "relevant_chunks": [], "expected_abstain": true},
+    {"id": "q41", "slice": "unanswerable", "query": "How do I resolve error code ERR-9999?", "relevant_chunks": [], "expected_abstain": true},
+    {"id": "q42", "slice": "unanswerable", "query": "What was the Q1 FY2024 dividend payout per share?", "relevant_chunks": [], "expected_abstain": true}
+  ]
+}
