@@ -77,6 +77,7 @@ export type StreamEventHandler = {
     message_id: string;
     conversation_id: string;
     status: string;
+    answer_source: "document_grounded" | "general_knowledge" | "abstained";
     grounding_verified: boolean;
     ungrounded_tokens: string[];
     verified_numbers_count: number;
@@ -111,7 +112,8 @@ export async function streamChat(
   conversationId: string | null,
   handlers: StreamEventHandler,
   signal?: AbortSignal,
-  llmProvider?: string
+  llmProvider?: string,
+  strictDocOnly: boolean = false
 ): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
     method: "POST",
@@ -120,6 +122,7 @@ export async function streamChat(
       query,
       conversation_id: conversationId,
       llm_provider: llmProvider || undefined,
+      strict_doc_only: strictDocOnly,
     }),
     signal,
   });

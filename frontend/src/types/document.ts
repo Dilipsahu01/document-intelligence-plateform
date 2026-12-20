@@ -54,6 +54,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   citations?: CitationItem[];
+  answer_source?: "document_grounded" | "general_knowledge" | "abstained";
   grounding_verified?: boolean;
   ungrounded_tokens?: string[];
   verified_numbers_count?: number;

@@ -146,7 +146,7 @@ async def test_low_confidence_retry_abstention_grounding_and_feedback_purge() ->
     try:
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Low-confidence retry + abstention (main stream LLM must NOT be called)
+            # 1a. Strict doc-only mode with low confidence -> abstains without calling stream LLM
             low_llm = UngroundedStreamLLM()
             low_reranker = LowScoreReranker()
             app.dependency_overrides[get_llm_provider] = lambda: low_llm
@@ -159,16 +159,33 @@ async def test_low_confidence_retry_abstention_grounding_and_feedback_purge() ->
                 "POST",
                 "/api/chat/stream",
                 headers={"X-Tenant-ID": str(tenant_id)},
-                json={"query": "Unrelated question about APAC"},
+                json={"query": "Unrelated question about APAC", "strict_doc_only": True},
             ) as resp:
                 assert resp.status_code == 200
                 body_abstain = (await resp.aread()).decode("utf-8")
 
             assert "event: low_confidence_abstention" in body_abstain
+            assert '"answer_source": "abstained"' in body_abstain
             assert low_llm.stream_called is False
             assert low_reranker.calls >= 2  # initial + retry expansions
 
-            # 2. High-confidence retrieval with ungrounded LLM number -> grounding_warning=True
+            # 1b. Default curiosity mode (strict_doc_only=False) -> general_knowledge with zero citations
+            gk_llm = UngroundedStreamLLM()
+            app.dependency_overrides[get_llm_provider] = lambda: gk_llm
+            async with client.stream(
+                "POST",
+                "/api/chat/stream",
+                headers={"X-Tenant-ID": str(tenant_id)},
+                json={"query": "Explain what YoY growth means conceptually", "strict_doc_only": False},
+            ) as resp:
+                assert resp.status_code == 200
+                body_gk = (await resp.aread()).decode("utf-8")
+
+            assert gk_llm.stream_called is True
+            assert '"citations": []' in body_gk
+            assert '"answer_source": "general_knowledge"' in body_gk
+
+            # 2. High-confidence retrieval with ungrounded LLM number -> document_grounded + grounding_verified=False
             high_llm = UngroundedStreamLLM()
             app.dependency_overrides[get_llm_provider] = lambda: high_llm
             app.dependency_overrides[get_rerank_provider] = lambda: HighScoreReranker()
@@ -188,6 +205,7 @@ async def test_low_confidence_retry_abstention_grounding_and_feedback_purge() ->
             for block in body_warn.split("\n\n"):
                 if block.startswith("event: done"):
                     done_data = json.loads(block.split("data: ", 1)[1])
+                    assert done_data["answer_source"] == "document_grounded"
                     assert done_data["grounding_verified"] is False
                     assert "99%" in done_data["ungrounded_tokens"]
                     assert done_data["grounding_warning"] is True

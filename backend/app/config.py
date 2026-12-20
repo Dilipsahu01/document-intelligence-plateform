@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     anthropic_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
-    llm_fast_model: str = "gemini-2.5-flash-lite"
+    llm_fast_model: str = "gemini-flash-lite-latest"
     llm_vision_model: str = "gemini-2.5-flash"
     enable_vision_fallback: bool = True
 
@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     cors_origins: str = "http://localhost:3000"
     rate_limit_requests_per_minute: int = 30
+    max_output_tokens: int = 1024
     max_upload_size_mb: int = 50
     port: int = 8001
 
