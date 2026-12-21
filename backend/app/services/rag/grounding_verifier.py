@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from app.services.retrieval import RetrievedChunk
 
-_CHUNK_LABEL_PATTERN = re.compile(r"\[chunk_\d+\]")
+_CHUNK_LABEL_PATTERN = re.compile(r"\[chunk_[^\]]+\]")
 _CURRENCY_PATTERN = re.compile(r"[$€£¥]\s?\d+(?:[.,]\d+)?[KMBkmb]?")
 _NUMBER_PCT_PATTERN = re.compile(r"\b\d+(?:[.,]\d+)?%?")
 _DATE_PATTERN = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|Q[1-4]|FY\d{4})\b")

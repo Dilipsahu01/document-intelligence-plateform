@@ -35,11 +35,9 @@ class CountingFakeEmbedder(EmbeddingProvider):
 
 def _make_pdf_bytes(paragraphs: list[str]) -> bytes:
     doc = pymupdf.open()
-    page = doc.new_page()
-    y = 72
     for p in paragraphs:
-        page.insert_text((72, y), p, fontsize=12)
-        y += 30
+        page = doc.new_page()
+        page.insert_text((72, 72), p, fontsize=12)
     buf = doc.tobytes()
     doc.close()
     return buf

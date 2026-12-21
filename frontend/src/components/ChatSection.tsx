@@ -1,7 +1,16 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { listLLMProviders, streamChat, submitFeedback } from "@/lib/api";
+import {
+  getConversationMessages,
+  getLatestConversation,
+  listConversations,
+  listLLMProviders,
+  streamChat,
+  submitFeedback,
+  type ConversationSummary,
+  type PersistedMessage,
+} from "@/lib/api";
 import type {
   ChatMessage,
   CitationItem,
@@ -15,6 +24,170 @@ const FEEDBACK_REASONS = [
   { code: "outdated", label: "Outdated" },
 ];
 
+function renderInlineTokens(
+  text: string,
+  byLabel: Map<string, { citation: CitationItem; num: number }>,
+  onSelect: (c: CitationItem) => void,
+  keyPrefix: string
+): React.ReactNode {
+  const tokenRegex = /(\[chunk_[^\]]+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+  const parts = text.split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    if (part.startsWith("[chunk_")) {
+      const matches = Array.from(part.matchAll(/chunk_(\d+)/g));
+      if (matches.length === 0) return <React.Fragment key={key}>{part}</React.Fragment>;
+      return (
+        <span key={key} className="inline whitespace-nowrap mx-0.5">
+          {matches.map((m, mIdx) => {
+            const entry = byLabel.get(`chunk_${m[1]}`);
+            if (!entry) return null;
+            return (
+              <button
+                key={`${key}-c${mIdx}`}
+                type="button"
+                onClick={() => onSelect(entry.citation)}
+                title={`${entry.citation.filename}${
+                  entry.citation.page_number ? ` p.${entry.citation.page_number}` : ""
+                }`}
+                className="text-[10px] leading-none font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded px-1 py-0.5 mx-0.5 align-super transition-colors"
+              >
+                {entry.num}
+              </button>
+            );
+          })}
+        </span>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={key} className="font-semibold text-zinc-900">
+          {renderInlineTokens(part.slice(2, -2), byLabel, onSelect, `${key}-b`)}
+        </strong>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return (
+        <em key={key} className="italic text-zinc-800">
+          {renderInlineTokens(part.slice(1, -1), byLabel, onSelect, `${key}-i`)}
+        </em>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={key}
+          className="bg-zinc-100 text-zinc-800 px-1 py-0.5 rounded text-xs font-mono"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={key}>{part}</React.Fragment>;
+  });
+}
+
+function renderContentWithCitations(
+  content: string,
+  citations: CitationItem[] | undefined,
+  onSelect: (c: CitationItem) => void
+): React.ReactNode {
+  const byLabel = new Map<string, { citation: CitationItem; num: number }>();
+  (citations || []).forEach((c, i) => {
+    byLabel.set(c.label, { citation: c, num: i + 1 });
+  });
+
+  const lines = content.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(trimmed)) {
+      const listItems: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        listItems.push(lines[i].trim().replace(/^[-*]\s+/, ""));
+        i++;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="list-disc pl-5 space-y-1 my-1.5">
+          {listItems.map((item, liIdx) => (
+            <li key={liIdx} className="leading-relaxed">
+              {renderInlineTokens(item, byLabel, onSelect, `ul-${i}-${liIdx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const listItems: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        listItems.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="list-decimal pl-5 space-y-1 my-1.5">
+          {listItems.map((item, liIdx) => (
+            <li key={liIdx} className="leading-relaxed">
+              {renderInlineTokens(item, byLabel, onSelect, `ol-${i}-${liIdx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    if (/^#{1,3}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#{1,3}\s+/, "");
+      blocks.push(
+        <p key={`h-${i}`} className="font-bold text-zinc-900 mt-2 mb-1">
+          {renderInlineTokens(headingText, byLabel, onSelect, `h-${i}`)}
+        </p>
+      );
+      i++;
+      continue;
+    }
+
+    blocks.push(
+      <p key={`p-${i}`} className="leading-relaxed my-1">
+        {renderInlineTokens(line, byLabel, onSelect, `p-${i}`)}
+      </p>
+    );
+    i++;
+  }
+
+  return <div className="text-sm space-y-1">{blocks}</div>;
+}
+
+function mapPersistedMessages(rows: PersistedMessage[]): ChatMessage[] {
+  return rows.map((r) => ({
+    id: r.id,
+    role: r.role,
+    content: r.content,
+    citations: r.citations,
+    grounding_warning: r.grounding_warning,
+    grounding_verified: !r.grounding_warning,
+    answer_source:
+      r.status === "abstained"
+        ? "abstained"
+        : r.citations && r.citations.length > 0
+        ? "document_grounded"
+        : "general_knowledge",
+    status: r.status as ChatMessage["status"],
+    trace_id: r.trace_id || undefined,
+  }));
+}
+
 export default function ChatSection() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -26,10 +199,51 @@ export default function ChatSection() {
   const [downvoteIdx, setDownvoteIdx] = useState<number | null>(null);
   const [providers, setProviders] = useState<LLMProviderOption[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>("gemini");
-  const [strictDocOnly, setStrictDocOnly] = useState<boolean>(false);
+  const [strictDocOnly, setStrictDocOnly] = useState<boolean>(true);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(false);
+  const [historyLoaded, setHistoryLoaded] = useState<boolean>(false);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+  const [loadingConvo, setLoadingConvo] = useState<boolean>(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const loadHistoryPage = async (offset = 0) => {
+    if (loadingHistory) return;
+    setLoadingHistory(true);
+    try {
+      const res = await listConversations(10, offset);
+      setConversations((prev) =>
+        offset === 0 ? res.items : [...prev, ...res.items]
+      );
+      setHasMoreHistory(res.has_more);
+      setHistoryLoaded(true);
+    } catch {
+      // Ignore transient errors
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const handleSelectConversation = async (targetId: string) => {
+    if (isStreaming || loadingConvo) return;
+    setLoadingConvo(true);
+    setErrorBanner(null);
+    try {
+      const rows = await getConversationMessages(targetId);
+      setConversationId(targetId);
+      setMessages(mapPersistedMessages(rows));
+      setSelectedCitation(null);
+      localStorage.setItem("docintel_conversation_id", targetId);
+      setShowHistory(false);
+    } catch {
+      setErrorBanner("Failed to load conversation history.");
+    } finally {
+      setLoadingConvo(false);
+    }
+  };
 
   useEffect(() => {
     listLLMProviders()
@@ -40,6 +254,42 @@ export default function ChatSection() {
       .catch(() => {
         // Fallback options if backend is offline during initial mount
       });
+
+    const loadLatest = () => {
+      getLatestConversation()
+        .then((res) => {
+          if (res.conversation_id && res.messages.length > 0) {
+            setConversationId(res.conversation_id);
+            localStorage.setItem("docintel_conversation_id", res.conversation_id);
+            setMessages(mapPersistedMessages(res.messages));
+          }
+        })
+        .catch(() => {
+          // Ignore if backend is offline
+        });
+    };
+
+    const savedConvoId = localStorage.getItem("docintel_conversation_id");
+    if (savedConvoId === "new") {
+      return;
+    }
+    if (savedConvoId) {
+      getConversationMessages(savedConvoId)
+        .then((rows) => {
+          if (rows.length > 0) {
+            setConversationId(savedConvoId);
+            setMessages(mapPersistedMessages(rows));
+          } else {
+            loadLatest();
+          }
+        })
+        .catch(() => {
+          localStorage.removeItem("docintel_conversation_id");
+          loadLatest();
+        });
+    } else {
+      loadLatest();
+    }
   }, []);
 
   useEffect(() => {
@@ -101,6 +351,8 @@ export default function ChatSection() {
           },
           onDone: (payload) => {
             setConversationId(payload.conversation_id);
+            localStorage.setItem("docintel_conversation_id", payload.conversation_id);
+            setHistoryLoaded(false);
             setMessages((prev) => {
               const updated = [...prev];
               const last = updated[updated.length - 1];
@@ -164,18 +416,90 @@ export default function ChatSection() {
               ))}
             </select>
           )}
-          {messages.length > 0 && (
+          <div className="relative">
             <button
+              type="button"
               onClick={() => {
-                setMessages([]);
-                setConversationId(null);
-                setSelectedCitation(null);
+                const next = !showHistory;
+                setShowHistory(next);
+                if (next && !historyLoaded) {
+                  void loadHistoryPage(0);
+                }
               }}
-              className="text-xs text-zinc-400 hover:text-red-500 font-semibold"
+              disabled={isStreaming}
+              className="text-xs px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-              New Chat
+              History
             </button>
-          )}
+            {showHistory && (
+              <div className="absolute right-0 mt-1.5 w-80 max-h-72 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-lg z-30 p-1.5 space-y-1">
+                {loadingHistory && conversations.length === 0 ? (
+                  <p className="text-xs text-zinc-400 px-3 py-2">
+                    Loading history...
+                  </p>
+                ) : conversations.length === 0 ? (
+                  <p className="text-xs text-zinc-400 px-3 py-2">
+                    No previous chats yet.
+                  </p>
+                ) : (
+                  <>
+                    {conversations.map((c) => {
+                      const isActive = c.conversation_id === conversationId;
+                      return (
+                        <button
+                          key={c.conversation_id}
+                          type="button"
+                          onClick={() => handleSelectConversation(c.conversation_id)}
+                          disabled={loadingConvo}
+                          className={`w-full text-left px-3 py-2 rounded-lg text-xs transition-colors ${
+                            isActive
+                              ? "bg-blue-50 text-blue-800 border border-blue-200"
+                              : "hover:bg-zinc-100 text-zinc-700"
+                          }`}
+                        >
+                          <div className="font-semibold truncate">{c.title}</div>
+                          <div className="text-[10px] text-zinc-400 mt-0.5 flex justify-between">
+                            <span>{c.message_count} messages</span>
+                            <span>
+                              {c.updated_at
+                                ? new Date(c.updated_at).toLocaleDateString()
+                                : ""}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {hasMoreHistory && (
+                      <button
+                        type="button"
+                        onClick={() => void loadHistoryPage(conversations.length)}
+                        disabled={loadingHistory}
+                        className="w-full text-center text-xs font-semibold text-blue-600 hover:bg-blue-50 py-1.5 rounded-lg disabled:opacity-50"
+                      >
+                        {loadingHistory ? "Loading..." : "Load more (10)"}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMessages([]);
+              setConversationId(null);
+              setSelectedCitation(null);
+              setErrorBanner(null);
+              setInput("");
+              setShowHistory(false);
+              localStorage.setItem("docintel_conversation_id", "new");
+            }}
+            disabled={isStreaming}
+            className="text-xs px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            + New Chat
+          </button>
         </div>
       </div>
 
@@ -208,19 +532,33 @@ export default function ChatSection() {
                     : "bg-white border border-zinc-200 text-zinc-800 shadow-sm"
                 }`}
               >
-                <p className="whitespace-pre-wrap text-sm leading-relaxed">
-                  {msg.content || (isStreaming && idx === messages.length - 1 ? "..." : "")}
-                </p>
+                {msg.content ? (
+                  msg.role === "assistant" ? (
+                    renderContentWithCitations(
+                      msg.content,
+                      msg.citations,
+                      setSelectedCitation
+                    )
+                  ) : (
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed">
+                      {msg.content}
+                    </p>
+                  )
+                ) : (
+                  <p className="text-sm leading-relaxed">
+                    {isStreaming && idx === messages.length - 1 ? "..." : ""}
+                  </p>
+                )}
 
                 {msg.citations && msg.citations.length > 0 && (
                   <div className="mt-3 pt-2.5 border-t border-zinc-100 flex flex-wrap gap-1.5">
-                    {msg.citations.map((c) => (
+                    {msg.citations.map((c, cIdx) => (
                       <button
                         key={c.label}
                         onClick={() => setSelectedCitation(c)}
                         className="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 px-2 py-0.5 rounded font-medium"
                       >
-                        [{c.label}] {c.filename}
+                        [{cIdx + 1}] {c.filename}
                         {c.page_number ? ` p.${c.page_number}` : ""}
                       </button>
                     ))}
