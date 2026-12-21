@@ -192,11 +192,24 @@ async def process_ingestion_job(
             return f"failed: {exc}"
 
 
+from importlib.metadata import PackageNotFoundError, version as pkg_version
+import json
+
+
+def _get_worker_version() -> str:
+    try:
+        return pkg_version("docintel-backend")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 async def _handle_health_request(
     reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) -> None:
     await reader.read(1024)
-    body = b'{"status":"ok","service":"worker"}'
+    body = json.dumps(
+        {"status": "ok", "service": "worker", "version": _get_worker_version()}
+    ).encode("utf-8")
     response = (
         b"HTTP/1.1 200 OK\r\n"
         b"Content-Type: application/json\r\n"
