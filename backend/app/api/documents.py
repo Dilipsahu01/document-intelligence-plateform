@@ -12,9 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import Document, DocumentVersion, IngestionJob, Tenant
 from app.db.session import get_db
-from app.services.cache import RedisCacheService, get_cache_service
+from app.services.cache import (
+    RedisCacheService,
+    SlidingWindowRateLimiter,
+    get_cache_service,
+    get_ip_upload_rate_limiter,
+)
 from app.services.deletion import hard_delete_document
 from app.services.ingestion.validator import FileValidationError, validate_upload
+from app.services.security import get_client_ip, require_access_code
 from app.services.storage import ObjectStorageService, get_storage_service
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -55,7 +61,11 @@ async def _get_arq_pool(request: Request) -> ArqRedis:
     return pool
 
 
-@router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/upload",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_access_code)],
+)
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
@@ -64,9 +74,19 @@ async def upload_document(
     x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),
     session: AsyncSession = Depends(get_db),
     storage: ObjectStorageService = Depends(get_storage_service),
+    ip_upload_limiter: SlidingWindowRateLimiter = Depends(get_ip_upload_rate_limiter),
 ) -> dict:
     """Validate, deduplicate, store in S3/MinIO, and enqueue async ingestion."""
     settings = get_settings()
+    ip_allowed, retry_after = await ip_upload_limiter.check(
+        get_client_ip(request), scope="ip_upload"
+    )
+    if not ip_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Upload rate limit exceeded for this IP. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
     tenant = await resolve_tenant(session, x_tenant_id)
 
     raw_bytes = await file.read()
@@ -350,7 +370,7 @@ async def activate_document_version(
     }
 
 
-@router.delete("/{document_id}")
+@router.delete("/{document_id}", dependencies=[Depends(require_access_code)])
 async def delete_document(
     document_id: uuid.UUID,
     x_tenant_id: str | None = Header(None, alias="X-Tenant-ID"),

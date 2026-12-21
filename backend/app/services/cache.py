@@ -114,11 +114,11 @@ class SlidingWindowRateLimiter:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
 
-    async def check(self, tenant_id: uuid.UUID) -> tuple[bool, int]:
+    async def check(self, identifier: uuid.UUID | str, scope: str = "tenant") -> tuple[bool, int]:
         """Return (allowed, retry_after_seconds); fails open on transient Redis timeouts."""
         now = time.time()
         window_start = now - self.window_seconds
-        key = f"ratelimit:{tenant_id}"
+        key = f"ratelimit:{scope}:{identifier}"
         member = f"{now}:{uuid.uuid4().hex[:8]}"
 
         try:
@@ -154,10 +154,32 @@ def get_cache_service() -> RedisCacheService:
 
 @lru_cache
 def get_rate_limiter() -> SlidingWindowRateLimiter:
-    """Return a cached SlidingWindowRateLimiter instance."""
+    """Return a cached per-tenant chat SlidingWindowRateLimiter instance."""
     settings = get_settings()
     return SlidingWindowRateLimiter(
         settings.redis_url,
         max_requests=settings.rate_limit_requests_per_minute,
         window_seconds=60,
+    )
+
+
+@lru_cache
+def get_ip_chat_rate_limiter() -> SlidingWindowRateLimiter:
+    """Return a cached per-IP chat SlidingWindowRateLimiter instance."""
+    settings = get_settings()
+    return SlidingWindowRateLimiter(
+        settings.redis_url,
+        max_requests=settings.ip_chat_rate_limit_per_minute,
+        window_seconds=60,
+    )
+
+
+@lru_cache
+def get_ip_upload_rate_limiter() -> SlidingWindowRateLimiter:
+    """Return a cached per-IP upload SlidingWindowRateLimiter instance."""
+    settings = get_settings()
+    return SlidingWindowRateLimiter(
+        settings.redis_url,
+        max_requests=settings.ip_upload_rate_limit_per_hour,
+        window_seconds=3600,
     )

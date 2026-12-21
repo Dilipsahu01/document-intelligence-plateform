@@ -1,3 +1,4 @@
+import AccessGate from "@/components/AccessGate";
 import ChatSection from "@/components/ChatSection";
 import DocumentManager from "@/components/DocumentManager";
 
@@ -88,13 +89,17 @@ export default function HomePage() {
         </div>
       </header>
 
-      <div className="max-w-7xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-8">
-        <section className="lg:col-span-5">
-          <DocumentManager />
-        </section>
-        <section className="lg:col-span-7">
-          <ChatSection />
-        </section>
+      <div className="max-w-7xl mx-auto px-6">
+        <AccessGate>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <section className="lg:col-span-5">
+              <DocumentManager />
+            </section>
+            <section className="lg:col-span-7">
+              <ChatSection />
+            </section>
+          </div>
+        </AccessGate>
       </div>
     </main>
   );
