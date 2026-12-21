@@ -21,3 +21,4 @@ frontend/tsconfig.tsbuildinfo
 *.log
 .DS_Store
 Thumbs.db
+LOCAL_LINKS.md

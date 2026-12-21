@@ -1,9 +1,12 @@
 """ARQ background worker for tiered document parsing, OCR, chunking, and embedding."""
 
 import asyncio
+import gc
 import os
+import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from arq.connections import RedisSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -87,7 +90,10 @@ async def process_ingestion_job(
                 enable_vision_fallback=(
                     settings.enable_vision_fallback and bool(settings.llm_vision_model.strip())
                 ),
+                low_memory_mode=settings.low_memory_mode,
             )
+            del raw_bytes
+            gc.collect()
             if parse_result.used_ocr:
                 await _set_job_status(
                     session,
@@ -200,6 +206,11 @@ def _get_worker_version() -> str:
     try:
         return pkg_version("docintel-backend")
     except PackageNotFoundError:
+        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        if pyproject.exists():
+            match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(), re.MULTILINE)
+            if match:
+                return match.group(1)
         return "unknown"
 
 

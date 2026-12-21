@@ -1,5 +1,6 @@
 """Tiered multi-format document parser with OCR and Vision LLM fallback."""
 
+import gc
 import io
 from dataclasses import dataclass, field
 import pymupdf
@@ -205,6 +206,7 @@ async def _parse_pdf(
     llm_provider: LLMProvider | None = None,
     has_llm_key: bool = False,
     enable_vision_fallback: bool = False,
+    low_memory_mode: bool = False,
 ) -> ParseResult:
     doc = pymupdf.open(stream=data, filetype="pdf")
     blocks: list[ParsedBlock] = []
@@ -311,10 +313,10 @@ async def _parse_pdf(
             page_native_blocks.reverse()
             page_native_blocks.extend(page_prose_blocks)
 
-            # Tier 2 / 3 fallback: if native text layer is sparse, render page at 200 DPI and run OCR / Vision
+            # Tier 2 / 3 fallback: if native text layer is sparse, render page and run OCR / Vision
             if page_text_chars < 40:
                 blocks.extend(page_native_blocks)
-                pix = page.get_pixmap(dpi=200)
+                pix = page.get_pixmap(dpi=150 if low_memory_mode else 200)
                 png_bytes = pix.tobytes("png")
                 pix = None
                 block = await _extract_image_region_block(
@@ -360,56 +362,64 @@ async def _parse_pdf(
                         )
                 if not replaced_by_vision:
                     blocks.extend(page_native_blocks)
-                    # Region-level extraction for large embedded figures/diagrams on text-rich pages
-                    try:
-                        img_infos = page.get_image_info(xrefs=True)
-                    except Exception:
-                        img_infos = []
-                    for info in img_infos:
-                        if extracted_figures >= 6:
-                            break
-                        xref = int(info.get("xref") or 0)
-                        if xref <= 0 or xref in seen_xrefs:
-                            continue
-                        ibbox = info.get("bbox")
-                        if not ibbox or len(ibbox) != 4:
-                            continue
-                        ix0, iy0, ix1, iy1 = ibbox
-                        if (ix1 - ix0) < width * 0.15 or (iy1 - iy0) < height * 0.12:
-                            continue
-                        icx, icy = (ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0
-                        if any(tx0 <= icx <= tx1 and ty0 <= icy <= ty1 for tx0, ty0, tx1, ty1 in table_bboxes):
-                            continue
-                        seen_xrefs.add(xref)
+                    # Skip embedded-figure OCR subprocesses in 512MB low-memory mode (captions stay indexed)
+                    if not low_memory_mode:
                         try:
-                            clip = pymupdf.Rect(ix0, iy0, ix1, iy1) & rect
-                            if clip.is_empty:
-                                continue
-                            fig_pix = page.get_pixmap(clip=clip, dpi=150)
-                            region_png = fig_pix.tobytes("png")
-                            fig_pix = None
-                            extracted_figures += 1
+                            img_infos = page.get_image_info(xrefs=True)
                         except Exception:
-                            continue
-                        region_block = await _extract_image_region_block(
-                            region_png,
-                            mime_type="image/png",
-                            page_number=page_num,
-                            bbox={
-                                "x0": round(clip.x0 / width, 4),
-                                "y0": round(clip.y0 / height, 4),
-                                "x1": round(clip.x1 / width, 4),
-                                "y1": round(clip.y1 / height, 4),
-                            },
-                            min_ocr_chars=20,
-                            llm_provider=llm_provider,
-                            has_llm_key=has_llm_key,
-                            enable_vision_fallback=enable_vision_fallback,
-                            emit_low_confidence_placeholder=False,
-                        )
-                        if region_block is not None:
-                            used_ocr = True
-                            blocks.append(region_block)
+                            img_infos = []
+                        for info in img_infos:
+                            if extracted_figures >= 6:
+                                break
+                            xref = int(info.get("xref") or 0)
+                            if xref <= 0 or xref in seen_xrefs:
+                                continue
+                            ibbox = info.get("bbox")
+                            if not ibbox or len(ibbox) != 4:
+                                continue
+                            ix0, iy0, ix1, iy1 = ibbox
+                            if (ix1 - ix0) < width * 0.15 or (iy1 - iy0) < height * 0.12:
+                                continue
+                            icx, icy = (ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0
+                            if any(tx0 <= icx <= tx1 and ty0 <= icy <= ty1 for tx0, ty0, tx1, ty1 in table_bboxes):
+                                continue
+                            seen_xrefs.add(xref)
+                            try:
+                                clip = pymupdf.Rect(ix0, iy0, ix1, iy1) & rect
+                                if clip.is_empty:
+                                    continue
+                                fig_pix = page.get_pixmap(clip=clip, dpi=150)
+                                region_png = fig_pix.tobytes("png")
+                                fig_pix = None
+                                extracted_figures += 1
+                            except Exception:
+                                continue
+                            region_block = await _extract_image_region_block(
+                                region_png,
+                                mime_type="image/png",
+                                page_number=page_num,
+                                bbox={
+                                    "x0": round(clip.x0 / width, 4),
+                                    "y0": round(clip.y0 / height, 4),
+                                    "x1": round(clip.x1 / width, 4),
+                                    "y1": round(clip.y1 / height, 4),
+                                },
+                                min_ocr_chars=20,
+                                llm_provider=llm_provider,
+                                has_llm_key=has_llm_key,
+                                enable_vision_fallback=enable_vision_fallback,
+                                emit_low_confidence_placeholder=False,
+                            )
+                            if region_block is not None:
+                                used_ocr = True
+                                blocks.append(region_block)
+
+            # Release PyMuPDF C-heap caches after each page to stay under 512MB RAM
+            try:
+                pymupdf.TOOLS.store_shrink(100)
+            except Exception:
+                pass
+            gc.collect()
     finally:
         doc.close()
 
@@ -493,6 +503,7 @@ async def parse_document(
     llm_provider: LLMProvider | None = None,
     has_llm_key: bool = False,
     enable_vision_fallback: bool = False,
+    low_memory_mode: bool = False,
 ) -> ParseResult:
     """Route a validated document to the appropriate tiered parser."""
     if mime_type == "application/pdf":
@@ -501,6 +512,7 @@ async def parse_document(
             llm_provider=llm_provider,
             has_llm_key=has_llm_key,
             enable_vision_fallback=enable_vision_fallback,
+            low_memory_mode=low_memory_mode,
         )
     if mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         return _parse_docx(data)
