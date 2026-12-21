@@ -143,3 +143,15 @@ uv run python ../eval/run_industry_benchmarks.py --cleanup
 
 - **Backend API & Worker:** Defined in [render.yaml](render.yaml) as two Docker Web Services (`docintel-api` on `/health` and `docintel-worker` running `arq` + `/health` on port `8001`).
 - **Frontend:** Deploy `frontend/` on Vercel with `NEXT_PUBLIC_API_URL` pointing to `docintel-api`.
+
+---
+
+## Author
+
+**Dilip Sahu**
+- **Email:** [dilipsahuop@gmail.com](mailto:dilipsahuop@gmail.com)
+- **Portfolio:** [dilipsahu01.github.io](https://dilipsahu01.github.io/)
+- **Resume:** [Dilip_Sahu_Resume.pdf](https://dilipsahu01.github.io/Dilip_Sahu_Resume.pdf)
+- **GitHub:** [github.com/Dilipsahu01](https://github.com/Dilipsahu01/)
+- **LinkedIn:** [linkedin.com/in/dilip-sahu-7b8789324](https://www.linkedin.com/in/dilip-sahu-7b8789324/)
+- **LeetCode:** [leetcode.com/u/dilip_sahu01](https://leetcode.com/u/dilip_sahu01/)
