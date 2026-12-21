@@ -14,6 +14,39 @@ export const api = axios.create({
   baseURL: API_BASE_URL,
 });
 
+const ACCESS_CODE_STORAGE_KEY = "docintel_access_code";
+
+export function getStoredAccessCode(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(ACCESS_CODE_STORAGE_KEY) || "";
+}
+
+export function setStoredAccessCode(code: string): void {
+  if (typeof window === "undefined") return;
+  const trimmed = code.trim();
+  if (trimmed) {
+    localStorage.setItem(ACCESS_CODE_STORAGE_KEY, trimmed);
+  } else {
+    localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
+  }
+}
+
+api.interceptors.request.use((config) => {
+  const code = getStoredAccessCode();
+  if (code) {
+    config.headers.set("X-Access-Code", code);
+  }
+  return config;
+});
+
+export async function getAuthStatus(): Promise<{
+  requires_code: boolean;
+  authorized: boolean;
+}> {
+  const response = await api.get("/api/auth/status");
+  return response.data;
+}
+
 export async function uploadDocument(
   file: File,
   documentId?: string
@@ -160,9 +193,15 @@ export async function streamChat(
   llmProvider?: string,
   strictDocOnly: boolean = false
 ): Promise<void> {
+  const accessCode = getStoredAccessCode();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (accessCode) {
+    headers["X-Access-Code"] = accessCode;
+  }
+
   const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       query,
       conversation_id: conversationId,
