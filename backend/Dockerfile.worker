@@ -15,7 +15,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN uv sync --frozen --no-dev
 
-RUN useradd --create-home --shell /bin/bash workeruser
+RUN useradd --create-home --shell /bin/bash workeruser && chown -R workeruser:workeruser /app
 USER workeruser
 
-CMD ["uv", "run", "arq", "app.worker.WorkerSettings"]
+CMD ["/app/.venv/bin/arq", "app.worker.WorkerSettings"]

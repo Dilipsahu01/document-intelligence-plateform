@@ -33,19 +33,24 @@ class ParseResult:
 
 
 def _ocr_image_bytes(image_bytes: bytes) -> tuple[str, float]:
-    """Preprocess image (EXIF, grayscale, 2x upscale, autocontrast, sharpen) and run Tesseract OCR."""
+    """Preprocess image (EXIF, grayscale, bounded upscale, autocontrast, sharpen) and run Tesseract OCR."""
     img = Image.open(io.BytesIO(image_bytes))
-    img = ImageOps.exif_transpose(img)
-    gray = ImageOps.grayscale(img)
-    if gray.width < 1500:
-        scale = 2
-        gray = gray.resize(
-            (gray.width * scale, gray.height * scale),
-            resample=Image.Resampling.BICUBIC,
-        )
-    gray = ImageOps.autocontrast(gray, cutoff=1)
-    gray = gray.filter(ImageFilter.SHARPEN)
     try:
+        img = ImageOps.exif_transpose(img)
+        gray = ImageOps.grayscale(img)
+        if gray.width < 1000 and max(gray.width, gray.height) * 2 <= 1800:
+            gray = gray.resize(
+                (gray.width * 2, gray.height * 2),
+                resample=Image.Resampling.BICUBIC,
+            )
+        elif max(gray.width, gray.height) > 2000:
+            ratio = 2000.0 / max(gray.width, gray.height)
+            gray = gray.resize(
+                (int(gray.width * ratio), int(gray.height * ratio)),
+                resample=Image.Resampling.BILINEAR,
+            )
+        gray = ImageOps.autocontrast(gray, cutoff=1)
+        gray = gray.filter(ImageFilter.SHARPEN)
         data = pytesseract.image_to_data(
             gray,
             config="--psm 6",
@@ -67,6 +72,8 @@ def _ocr_image_bytes(image_bytes: bytes) -> tuple[str, float]:
         return " ".join(words), avg_conf
     except pytesseract.TesseractNotFoundError:
         return "", 0.0
+    finally:
+        img.close()
 
 
 _VISION_OCR_PROMPT = (
@@ -83,8 +90,23 @@ _ALLOWED_NON_ASCII = set("₹°–—‘’“”•·±×÷≤≥≈%©®™")
 _WEIRD_ASCII_CHARS = set("{}\\~^`\ufffd")
 
 
+def _is_allowed_unicode_char(ch: str) -> bool:
+    """Allow standard math, Greek, punctuation, and ligature Unicode blocks used in papers."""
+    if ch in _ALLOWED_NON_ASCII:
+        return True
+    code = ord(ch)
+    return (
+        0x0370 <= code <= 0x03FF  # Greek & Coptic
+        or 0x2000 <= code <= 0x209F  # General punctuation, super/subscripts
+        or 0x2190 <= code <= 0x23FF  # Arrows, math operators, misc technical
+        or 0x25A0 <= code <= 0x27BF  # Geometric shapes, dingbats
+        or 0x2A00 <= code <= 0x2AFF  # Supplemental math operators
+        or 0xFB00 <= code <= 0xFB06  # Typographic ligatures (fi, fl, etc.)
+    )
+
+
 def _is_noisy_text(text: str, ocr_conf: float | None = None) -> bool:
-    """Detect garbled OCR or corrupted bilingual text layers without flagging clean tables."""
+    """Detect garbled OCR or corrupted text layers without flagging math papers or tables."""
     if ocr_conf is not None and ocr_conf < 0.65:
         return True
     stripped = text.strip()
@@ -98,7 +120,7 @@ def _is_noisy_text(text: str, ocr_conf: float | None = None) -> bool:
     weird_count = sum(
         1
         for ch in non_space
-        if ch in _WEIRD_ASCII_CHARS or (ord(ch) > 127 and ch not in _ALLOWED_NON_ASCII)
+        if ch in _WEIRD_ASCII_CHARS or (ord(ch) > 127 and not _is_allowed_unicode_char(ch))
     )
     if (weird_count / len(non_space)) > 0.03:
         return True
@@ -109,7 +131,7 @@ def _is_noisy_text(text: str, ocr_conf: float | None = None) -> bool:
         single_alpha = sum(
             1 for t in tokens if len(t) == 1 and t.isalpha() and t.lower() not in {"a", "i"}
         )
-        if (single_alpha / len(tokens)) > 0.15:
+        if (single_alpha / len(tokens)) > 0.22:
             return True
     return False
 
@@ -188,6 +210,7 @@ async def _parse_pdf(
     blocks: list[ParsedBlock] = []
     used_ocr = False
     seen_xrefs: set[int] = set()
+    extracted_figures = 0
 
     try:
         page_count = len(doc)
@@ -288,11 +311,12 @@ async def _parse_pdf(
             page_native_blocks.reverse()
             page_native_blocks.extend(page_prose_blocks)
 
-            # Tier 2 / 3 fallback: if native text layer is sparse, render page at 300 DPI and run OCR / Vision
+            # Tier 2 / 3 fallback: if native text layer is sparse, render page at 200 DPI and run OCR / Vision
             if page_text_chars < 40:
                 blocks.extend(page_native_blocks)
-                pix = page.get_pixmap(dpi=300)
+                pix = page.get_pixmap(dpi=200)
                 png_bytes = pix.tobytes("png")
+                pix = None
                 block = await _extract_image_region_block(
                     png_bytes,
                     mime_type="image/png",
@@ -342,6 +366,8 @@ async def _parse_pdf(
                     except Exception:
                         img_infos = []
                     for info in img_infos:
+                        if extracted_figures >= 6:
+                            break
                         xref = int(info.get("xref") or 0)
                         if xref <= 0 or xref in seen_xrefs:
                             continue
@@ -359,7 +385,10 @@ async def _parse_pdf(
                             clip = pymupdf.Rect(ix0, iy0, ix1, iy1) & rect
                             if clip.is_empty:
                                 continue
-                            region_png = page.get_pixmap(clip=clip, dpi=300).tobytes("png")
+                            fig_pix = page.get_pixmap(clip=clip, dpi=150)
+                            region_png = fig_pix.tobytes("png")
+                            fig_pix = None
+                            extracted_figures += 1
                         except Exception:
                             continue
                         region_block = await _extract_image_region_block(
