@@ -201,7 +201,7 @@ wheels = [
 
 [[package]]
 name = "docintel-backend"
-version = "2.1.0"
+version = "2.1.2"
 source = { virtual = "." }
 dependencies = [
     { name = "alembic" },
