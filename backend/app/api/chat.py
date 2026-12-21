@@ -18,8 +18,10 @@ from app.services.cache import (
     RedisCacheService,
     SlidingWindowRateLimiter,
     get_cache_service,
+    get_ip_chat_rate_limiter,
     get_rate_limiter,
 )
+from app.services.security import get_client_ip, require_access_code
 from app.services.chat import (
     build_general_knowledge_messages,
     build_rag_messages,
@@ -81,7 +83,7 @@ def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
-@router.post("/stream")
+@router.post("/stream", dependencies=[Depends(require_access_code)])
 async def stream_chat(
     payload: ChatStreamRequest,
     request: Request,
@@ -89,6 +91,7 @@ async def stream_chat(
     session: AsyncSession = Depends(get_db),
     cache: RedisCacheService = Depends(get_cache_service),
     limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
+    ip_limiter: SlidingWindowRateLimiter = Depends(get_ip_chat_rate_limiter),
     llm: LLMProvider = Depends(get_llm_provider),
     embedder: EmbeddingProvider = Depends(get_embedding_provider),
     reranker: RerankProvider = Depends(get_rerank_provider),
@@ -113,12 +116,22 @@ async def stream_chat(
     fast_model = get_fast_model_for_provider(selected_provider)
     has_active_llm_key = is_test_override or bool(resolve_provider_key(selected_provider))
 
-    allowed, retry_after = await limiter.check(tenant.id)
+    allowed, retry_after = await limiter.check(tenant.id, scope="tenant")
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Rate limit exceeded. Please wait before sending another query.",
             headers={"Retry-After": str(retry_after)},
+        )
+
+    ip_allowed, ip_retry_after = await ip_limiter.check(
+        get_client_ip(request), scope="ip_chat"
+    )
+    if not ip_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests from this IP. Please slow down.",
+            headers={"Retry-After": str(ip_retry_after)},
         )
 
     trace_id = uuid.uuid4().hex[:16]
