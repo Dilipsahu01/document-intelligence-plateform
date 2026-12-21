@@ -93,13 +93,6 @@ Evaluated against the live cloud stack (Supabase PostgreSQL `pgvector` + `tsvect
 | **DocVQA** | 15 | `0.800` | `0.756` | `0.800` | **`0.800`** | `46.7%` | `46.7%` | **`100.0%`** | `5041 ms` | `10409 ms` |
 | **Overall** | 42 | `0.929` | `0.913` | `0.929` | **`0.911`** | **`54.8%`** | **`54.8%`** | **`81.0%`** | **`4217 ms`** | **`6782 ms`** |
 
-### Golden Regression Suite (`eval/run_eval.py --cloud`)
-
-| Retrieval Mode | Recall@5 | MRR | NDCG@5 | Abstention Accuracy |
-| :--- | :---: | :---: | :---: | :---: |
-| Dense-Only (`pgvector`) | `1.000` | `0.926` | `0.945` | `1.000` |
-| **Hybrid (`pgvector` + `tsvector` RRF) + Jina Reranker** | **`1.000`** | **`1.000`** | **`1.000`** | **`1.000`** |
-
 ### Mixed-Workload Load Test (`loadtest/locustfile.py`)
 
 - `GET /health`: `1 ms` median
@@ -135,7 +128,6 @@ npm run start
 ```bash
 cd backend
 uv run pytest -v
-uv run python ../eval/run_eval.py --cloud
 uv run python ../eval/run_industry_benchmarks.py --cleanup
 ```
 
