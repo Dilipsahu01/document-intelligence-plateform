@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Document Intelligence Platform API",
-    version="2.2.0",
+    version="2.2.1",
     lifespan=lifespan,
 )
 
@@ -42,7 +42,7 @@ app.include_router(chat_router)
 @app.get("/health")
 async def health_check() -> dict[str, str]:
     """Liveness check endpoint."""
-    return {"status": "ok", "version": "2.2.0"}
+    return {"status": "ok", "version": "2.2.1"}
 
 
 @app.get("/api/auth/status")

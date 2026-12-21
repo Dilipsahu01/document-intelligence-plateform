@@ -74,7 +74,10 @@ class FeedbackRequest(BaseModel):
 
 
 _INVENTORY_QUERY_RE = re.compile(
-    r"^(?:please\s+)?(?:what|which|list|show|how many|do (?:we|you) have|are there)\b[^?]{0,40}\b(?:documents?|files?|pdfs?|uploaded)\b[?!.\s]*$",
+    r"^(?!.*\b(?:in|from|inside|of)\s+(?:this|the)\s+document\b)"
+    r"(?:please\s+)?(?:what|which|list|show|how many|do (?:we|you) have|are there)"
+    r"\b[^?]{0,40}\b(?:documents?|files?|pdfs?|uploaded)\b"
+    r"(?:\s+(?:do|we|you|u|have|ahve|are|there|here|uploaded|indexed|in|the|workspace|currently|right|now))*[?!.\s]*$",
     re.IGNORECASE,
 )
 
