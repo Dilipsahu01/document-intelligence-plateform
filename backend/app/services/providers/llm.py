@@ -4,10 +4,10 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator
-import httpx
 
 from app.config import get_settings
 from app.services.providers.base import LLMProvider
+from app.services.providers.http_pool import get_http_client
 
 DEFAULT_MODELS: dict[str, dict[str, str]] = {
     "gemini": {
@@ -58,16 +58,16 @@ class GroqLLMProvider(LLMProvider):
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            for attempt in range(4):
-                resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    if attempt < 3:
-                        retry_after = float(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
-                        await asyncio.sleep(min(retry_after, 15.0))
-                        continue
-                resp.raise_for_status()
-                return resp.json()["choices"][0]["message"]["content"]
+        client = get_http_client()
+        for attempt in range(4):
+            resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < 3:
+                    retry_after = float(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
+                    await asyncio.sleep(min(retry_after, 15.0))
+                    continue
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
         raise RuntimeError("Groq LLM request failed after retries.")
 
     async def stream(
@@ -85,21 +85,21 @@ class GroqLLMProvider(LLMProvider):
             "max_tokens": max_tokens,
             "stream": True,
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream(
-                "POST", self.BASE_URL, headers=self._headers(), json=payload
-            ) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    chunk = line[6:].strip()
-                    if chunk == "[DONE]":
-                        break
-                    parsed = json.loads(chunk)
-                    delta = parsed["choices"][0].get("delta", {}).get("content")
-                    if delta:
-                        yield delta
+        client = get_http_client()
+        async with client.stream(
+            "POST", self.BASE_URL, headers=self._headers(), json=payload
+        ) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                chunk = line[6:].strip()
+                if chunk == "[DONE]":
+                    break
+                parsed = json.loads(chunk)
+                delta = parsed["choices"][0].get("delta", {}).get("content")
+                if delta:
+                    yield delta
 
     async def extract_image_text(
         self,
@@ -125,10 +125,10 @@ class GroqLLMProvider(LLMProvider):
             "temperature": 0.1,
             "max_tokens": 2048,
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
 
 
 class GeminiLLMProvider(LLMProvider):
@@ -171,16 +171,16 @@ class GeminiLLMProvider(LLMProvider):
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
         url = f"{self.BASE_URL}/{target_model}:generateContent?key={self.api_key}"
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            for attempt in range(4):
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    if attempt < 3:
-                        retry_after = float(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
-                        await asyncio.sleep(min(retry_after, 15.0))
-                        continue
-                resp.raise_for_status()
-                return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        client = get_http_client()
+        for attempt in range(4):
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < 3:
+                    retry_after = float(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
+                    await asyncio.sleep(min(retry_after, 15.0))
+                    continue
+            resp.raise_for_status()
+            return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         raise RuntimeError("Gemini LLM request failed after retries.")
 
     async def stream(
@@ -201,22 +201,22 @@ class GeminiLLMProvider(LLMProvider):
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
         url = f"{self.BASE_URL}/{target_model}:streamGenerateContent?alt=sse&key={self.api_key}"
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream("POST", url, json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    parsed = json.loads(line[6:].strip())
-                    parts = (
-                        parsed.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [])
-                    )
-                    for part in parts:
-                        text = part.get("text")
-                        if text:
-                            yield text
+        client = get_http_client()
+        async with client.stream("POST", url, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                parsed = json.loads(line[6:].strip())
+                parts = (
+                    parsed.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                for part in parts:
+                    text = part.get("text")
+                    if text:
+                        yield text
 
     async def extract_image_text(
         self,
@@ -238,10 +238,10 @@ class GeminiLLMProvider(LLMProvider):
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048},
         }
         url = f"{self.BASE_URL}/{self.vision_model}:generateContent?key={self.api_key}"
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        client = get_http_client()
+        resp = await client.post(url, json=payload)
+        resp.raise_for_status()
+        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
 
 
 class AnthropicLLMProvider(LLMProvider):
@@ -289,10 +289,10 @@ class AnthropicLLMProvider(LLMProvider):
         }
         if system_prompt:
             payload["system"] = system_prompt
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            return resp.json()["content"][0]["text"]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
+        resp.raise_for_status()
+        return resp.json()["content"][0]["text"]
 
     async def stream(
         self,
@@ -312,19 +312,19 @@ class AnthropicLLMProvider(LLMProvider):
         }
         if system_prompt:
             payload["system"] = system_prompt
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            async with client.stream(
-                "POST", self.BASE_URL, headers=self._headers(), json=payload
-            ) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    parsed = json.loads(line[6:].strip())
-                    if parsed.get("type") == "content_block_delta":
-                        delta = parsed.get("delta", {}).get("text")
-                        if delta:
-                            yield delta
+        client = get_http_client()
+        async with client.stream(
+            "POST", self.BASE_URL, headers=self._headers(), json=payload
+        ) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                parsed = json.loads(line[6:].strip())
+                if parsed.get("type") == "content_block_delta":
+                    delta = parsed.get("delta", {}).get("text")
+                    if delta:
+                        yield delta
 
     async def extract_image_text(
         self,
@@ -349,10 +349,10 @@ class AnthropicLLMProvider(LLMProvider):
                 }
             ],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            return resp.json()["content"][0]["text"]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=self._headers(), json=payload)
+        resp.raise_for_status()
+        return resp.json()["content"][0]["text"]
 
 
 def resolve_provider_key(provider_name: str) -> str:

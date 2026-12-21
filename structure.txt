@@ -1,0 +1,185 @@
+================================================================================
+DOCUMENT INTELLIGENCE PLATFORM (v2.2.1) — COMPLETE PROJECT STRUCTURE & DATA FLOW
+================================================================================
+
+1. WHAT THIS PROJECT IS
+-----------------------
+A cloud-native, multi-tenant Retrieval-Augmented Generation (RAG) platform for
+ingesting multi-format documents (PDF, DOCX, TXT, PNG/JPG/WEBP) and answering
+questions with Hybrid Search (pgvector HNSW + PostgreSQL tsvector GIN + RRF),
+cross-encoder reranking (Jina Reranker v2), deterministic number-grounding
+verification, and Server-Sent Events (SSE) streaming with clickable citations.
+
+Production Topology:
+- Frontend       : Next.js 16 + React 19 + Tailwind CSS (Vercel)
+- Backend API    : FastAPI + SQLAlchemy Async + uv (Render Web Service)
+- Async Worker   : ARQ Worker + PyMuPDF + Tesseract 5 + Vision (Render Web Service)
+- Database       : Supabase PostgreSQL (pgvector 1024-d HNSW + tsvector GIN)
+- Cache & Queue  : Upstash Redis (TLS: ARQ queue, query cache, rate limiters)
+- Object Storage : Supabase Storage (S3-compatible path-style bucket: "ink")
+- Cloud AI       : Gemini 2.5 Flash (LLM + Vision), Jina AI (Embeddings v3 & Reranker v2)
+
+
+2. REPOSITORY DIRECTORY STRUCTURE
+---------------------------------
+document-intelligence-plateform/
+├── .github/workflows/ci.yml        # CI (backend pytest + frontend build) + Vercel deploy hook
+├── .gitignore                      # Ignores .env, .venv, node_modules, eval/benchmarks, LOCAL_LINKS.md
+├── README.md                       # Architecture diagrams, stack, benchmarks, deployment guide
+├── render.yaml                     # Render blueprint (docintel-api + docintel-worker)
+├── structure.txt                   # This complete structure & I/O reference
+├── loadtest/
+│   └── locustfile.py               # Locust mixed-workload load test (upload + SSE chat)
+├── eval/
+│   ├── BENCHMARK_REPORT.md         # 42-question FinanceBench / TAT-QA / DocVQA report
+│   ├── export_failures.py          # Exports downvoted traces from message_feedback
+│   ├── run_industry_benchmarks.py  # Runs FinanceBench, TAT-QA, DocVQA against live stack
+│   └── benchmarks/                 # (git-ignored) Public datasets: financebench/, tatqa/, docvqa/
+├── frontend/
+│   ├── vercel.json                 # Disables Vercel git auto-deploy (CI-gated via deploy hook)
+│   ├── package.json                # Next.js 16, React 19, Axios, Tailwind v4 (v2.2.1)
+│   └── src/
+│       ├── app/
+│       │   ├── layout.tsx          # Root HTML layout & metadata
+│       │   ├── page.tsx            # Header (title + Dilip Sahu links) + AccessGate + 2-col grid
+│       │   └── api/health/route.ts # GET /api/health -> {status, service, version}
+│       ├── components/
+│       │   ├── AccessGate.tsx      # ?code=... / X-Access-Code gate when ACCESS_CODES is set
+│       │   ├── DocumentManager.tsx # Drag-drop upload, job stage polling, versions, Delete
+│       │   └── ChatSection.tsx     # SSE chat, Markdown + [1] citations, Strict Doc-Only, History
+│       ├── lib/api.ts              # Axios client + fetch SSE streamChat + X-Access-Code header
+│       └── types/document.ts       # TypeScript interfaces for docs, jobs, citations, SSE
+└── backend/
+    ├── Dockerfile.api              # API container (libmagic1 + /app/.venv/bin/uvicorn)
+    ├── Dockerfile.worker           # Worker container (libmagic1 + tesseract-ocr + arq)
+    ├── pyproject.toml              # Python 3.12 dependencies & package version (2.2.1)
+    ├── alembic/                    # DB migrations (pgvector, tsvector, message_feedback)
+    ├── tests/
+    │   ├── test_step1_schema.py            # DB schema & tenant/version constraints
+    │   ├── test_step2_ingestion.py         # Magic-byte, SHA-256 dedup, chunk-hash reuse
+    │   ├── test_step3_retrieval_deletion.py# Hybrid RRF, versioning, hard-deletion saga
+    │   ├── test_step4_chat_streaming.py    # Multi-turn rewrite, SSE, citation validation
+    │   ├── test_step5_eval.py              # Benchmark schema, scoring & percentile invariants
+    │   └── test_step6_guardrails_feedback.py# Confidence gate, grounding verifier, cache purge
+    └── app/
+        ├── config.py               # Pydantic Settings (.env config, rate limits, low_memory_mode)
+        ├── main.py                 # FastAPI app, CORS, /health, /api/auth/status
+        ├── worker.py               # ARQ worker + HTTP /health server on port 8001
+        ├── db/
+        │   ├── models.py           # Tenant, Document, DocumentVersion, Chunk, IngestionJob,
+        │   │                       # Conversation, Message, MessageFeedback
+        │   └── session.py          # Async SQLAlchemy engine & session factory
+        ├── api/
+        │   ├── documents.py        # Upload, list, job polling, version switch, hard delete
+        │   └── chat.py             # Providers, SSE stream, feedback, paginated conversations
+        └── services/
+            ├── security.py         # Proxy IP extraction + X-Access-Code verification
+            ├── cache.py            # Redis tag-invalidated query cache + sliding-window limiters
+            ├── storage.py          # Supabase S3 path-style upload/download/delete
+            ├── deletion.py         # Hard-deletion saga (tombstone -> S3 -> DB -> Redis)
+            ├── chat.py             # Query rewriter, <untrusted_context> prompts, citation check
+            ├── ingestion/
+            │   ├── validator.py    # Magic-byte sniffing, MIME check, 15 MB cap, SHA-256
+            │   ├── parser.py       # PyMuPDF tables/prose, store_shrink, OCR, Vision fallback
+            │   └── chunker.py      # 800-char / 120-overlap chunking, Markdown table preservation
+            ├── providers/
+            │   ├── base.py         # Abstract LLMProvider, EmbeddingProvider, RerankProvider
+            │   ├── llm.py          # Gemini, Groq, Anthropic implementations
+            │   ├── embedding.py    # Jina Embeddings v3 (1024-d)
+            │   └── rerank.py       # Jina Reranker v2 / Cohere
+            └── rag/
+                ├── retrieval.py    # pgvector HNSW + tsvector GIN + RRF fusion
+                ├── guardrails.py   # Confidence gate (< 0.25) + 2-query expansion retry
+                └── grounding_verifier.py # Regex/token check for numbers, %, currencies, dates, IDs
+
+
+3. INPUTS & OUTPUTS AT EVERY STAGE
+--------------------------------
+
+[A] AUTH & HEALTH ENDPOINTS
+1. GET /health (API)
+   - Input : None
+   - Output: 200 JSON {"status": "ok", "version": "2.2.1"}
+2. GET /health (Worker, port 8001)
+   - Input : None
+   - Output: 200 JSON {"status": "ok", "service": "worker", "version": "2.2.1"}
+3. GET /api/health (Frontend)
+   - Input : None
+   - Output: 200 JSON {"status": "ok", "service": "frontend", "version": "2.2.1"}
+4. GET /api/auth/status
+   - Input : Header X-Access-Code (optional)
+   - Output: 200 JSON {"requires_code": bool, "authorized": bool}
+
+[B] DOCUMENT INGESTION PIPELINE
+1. Upload Request -> POST /api/documents/upload
+   - Input : Multipart file (PDF/DOCX/TXT/PNG/JPG/WEBP, <= 15 MB), optional document_id,
+             optional title, Headers: X-Tenant-ID, X-Access-Code
+   - Checks: Access code (401) -> Per-IP Redis upload limit 5/hr (429) ->
+             Magic-byte MIME validation (400) -> Per-tenant SHA-256 dedup
+   - Output:
+     * Duplicate: 200 JSON {"deduplicated": true, "document_id", "document_version_id", ...}
+     * New / New Version: 202 JSON {"deduplicated": false, "job_id", "status": "queued", ...}
+   - Side effects: Raw file written to Supabase S3; Document/Version/Job rows created;
+                   job_id pushed to Upstash Redis ARQ queue.
+
+2. Background Worker -> process_ingestion_job(job_id)
+   - Input : job_id from Redis queue -> downloads raw bytes from Supabase S3
+   - Stage 1 (parsing)  : PyMuPDF extracts Markdown tables & prose; store_shrink(100) per page
+   - Stage 2 (ocr)      : If sparse (< 40 chars) or noisy (_is_noisy_text), runs Tesseract OCR
+                          and/or Gemini 2.5 Flash Vision fallback
+   - Stage 3 (chunking) : Splits into <= 800-char chunks (120-char overlap), keeping tables intact
+   - Stage 4 (embedding): Reuses existing 1024-d vectors for matching content_hash chunks;
+                          calls Jina Embeddings v3 only for new hashes
+   - Stage 5 (indexed)  : Inserts chunks (vector + generated tsvector) into PostgreSQL,
+                          atomically switches Document.active_version_id, updates job="indexed"
+
+3. Job Polling & Document Management
+   - GET /api/documents/jobs/{job_id} -> {"status": "queued|parsing|ocr|chunking|embedding|indexed|failed", "processed_pages", "total_pages", "error_message"}
+   - GET /api/documents               -> List of active (is_deleted=false) tenant documents
+   - DELETE /api/documents/{id}       -> Requires X-Access-Code; hard-deletion saga:
+                                         sets is_deleted=true -> deletes S3 -> deletes DB ->
+                                         purges Redis cache tags -> {"deleted": true, ...}
+
+[C] RAG CHAT & GROUNDING PIPELINE
+1. Streaming Chat -> POST /api/chat/stream
+   - Input : JSON {"query", "conversation_id"?, "document_ids"?, "llm_provider"?, "strict_doc_only": bool}
+             Headers: X-Tenant-ID, X-Access-Code
+   - Checks: Access code (401) -> Tenant limit 30/min & IP limit 15/min (429)
+
+   - Path 1 (Live Inventory Shortcut):
+     If query matches _INVENTORY_QUERY_RE (e.g., "what documents u have?"):
+     Queries live Document table directly -> streams exact filename list via SSE.
+
+   - Path 2 (Retrieval + Guardrails):
+     a) Query Rewrite : If conversation_history exists, LLM_FAST_MODEL rewrites follow-up
+                        into standalone query (single-turn skips rewrite to save latency).
+     b) Cache Check   : Redis lookup keyed by (tenant_id, rewritten_query, document_ids).
+     c) Hybrid Search : Jina Embeddings v3 embeds query -> pgvector HNSW + tsvector GIN ->
+                        RRF fusion -> Jina Reranker v2 scores chunks.
+     d) Confidence Gate: If top_rerank_score < 0.25, generates 2 expanded queries via
+                        LLM_FAST_MODEL and re-fuses.
+     e) 3-Tier Routing:
+        - Evidence >= 0.25 -> Document-grounded prompt (<untrusted_context>) ->
+                              LLM streams answer -> validate_citations() ->
+                              verify_answer_grounding() checks numbers/dates/currencies/IDs
+                              against cited chunks.
+        - Evidence < 0.25 & strict_doc_only=true  -> Emits "low_confidence_abstention".
+        - Evidence < 0.25 & strict_doc_only=false -> Scope-guarded companion mode with
+                                                     <workspace_inventory> awareness.
+
+   - Output (SSE Event Stream):
+     * event: status                    -> {"stage": "rewriting|retrieving|generating", "trace_id"}
+     * event: low_confidence_abstention -> {"message", "top_score", "threshold", "trace_id"}
+     * event: token                     -> {"text": "..."}
+     * event: citations                 -> {"citations": [{"label", "filename", "page_number", "rerank_score", "quote", ...}]}
+     * event: done                      -> {"message_id", "conversation_id", "answer_source",
+                                            "grounding_verified", "ungrounded_tokens",
+                                            "verified_numbers_count", "grounding_warning", "trace_id"}
+
+2. Chat History & Feedback
+   - GET /api/chat/conversations?limit=10&offset=0 -> {"items": [{"conversation_id", "title", "message_count", "updated_at"}], "has_more": bool}
+   - GET /api/chat/conversations/latest            -> {"conversation_id", "messages": [...]}
+   - GET /api/chat/conversations/{id}/messages     -> Full persisted message list for lazy load
+   - POST /api/chat/feedback                       -> {"message_id", "rating": "up|down", "reason_code"?}
+                                                      On "down", purges Redis query cache immediately.
+================================================================================

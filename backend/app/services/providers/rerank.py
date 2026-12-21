@@ -1,9 +1,8 @@
 """Jina AI and Cohere cloud reranker provider implementations."""
 
-import httpx
-
 from app.config import get_settings
 from app.services.providers.base import RerankProvider, RerankResult
+from app.services.providers.http_pool import get_http_client
 
 
 class JinaRerankProvider(RerankProvider):
@@ -34,14 +33,14 @@ class JinaRerankProvider(RerankProvider):
             "documents": documents,
             "top_n": min(top_n, len(documents)),
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(self.BASE_URL, headers=headers, json=payload)
-            resp.raise_for_status()
-            results = resp.json()["results"]
-            return [
-                RerankResult(index=item["index"], score=item["relevance_score"])
-                for item in results
-            ]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=30.0)
+        resp.raise_for_status()
+        results = resp.json()["results"]
+        return [
+            RerankResult(index=item["index"], score=item["relevance_score"])
+            for item in results
+        ]
 
 
 class CohereRerankProvider(RerankProvider):
@@ -72,14 +71,14 @@ class CohereRerankProvider(RerankProvider):
             "documents": documents,
             "top_n": min(top_n, len(documents)),
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(self.BASE_URL, headers=headers, json=payload)
-            resp.raise_for_status()
-            results = resp.json()["results"]
-            return [
-                RerankResult(index=item["index"], score=item["relevance_score"])
-                for item in results
-            ]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=30.0)
+        resp.raise_for_status()
+        results = resp.json()["results"]
+        return [
+            RerankResult(index=item["index"], score=item["relevance_score"])
+            for item in results
+        ]
 
 
 def get_rerank_provider() -> RerankProvider:
