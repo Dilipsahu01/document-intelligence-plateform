@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Reque
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -80,34 +81,36 @@ async def upload_document(
     except FileValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Per-tenant SHA-256 deduplication check
+    # Per-tenant SHA-256 deduplication check (including tombstoned leftovers)
     existing_version = await session.scalar(
-        select(DocumentVersion)
-        .join(Document, Document.id == DocumentVersion.document_id)
-        .where(
+        select(DocumentVersion).where(
             DocumentVersion.tenant_id == tenant.id,
             DocumentVersion.content_hash == validated.content_hash,
-            Document.is_deleted.is_(False),
         )
     )
     if existing_version:
-        existing_job = await session.scalar(
-            select(IngestionJob)
-            .where(IngestionJob.document_version_id == existing_version.id)
-            .order_by(IngestionJob.created_at.desc())
-        )
-        await session.commit()
-        return JSONResponse(
-            status_code=status.HTTP_200_OK,
-            content={
-                "deduplicated": True,
-                "document_id": str(existing_version.document_id),
-                "document_version_id": str(existing_version.id),
-                "version_number": existing_version.version_number,
-                "job_id": str(existing_job.id) if existing_job else None,
-                "status": existing_job.status if existing_job else existing_version.status,
-            },
-        )
+        parent_doc = await session.get(Document, existing_version.document_id)
+        if parent_doc and parent_doc.is_deleted:
+            await session.delete(parent_doc)
+            await session.commit()
+        else:
+            existing_job = await session.scalar(
+                select(IngestionJob)
+                .where(IngestionJob.document_version_id == existing_version.id)
+                .order_by(IngestionJob.created_at.desc())
+            )
+            await session.commit()
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={
+                    "deduplicated": True,
+                    "document_id": str(existing_version.document_id),
+                    "document_version_id": str(existing_version.id),
+                    "version_number": existing_version.version_number,
+                    "job_id": str(existing_job.id) if existing_job else None,
+                    "status": existing_job.status if existing_job else existing_version.status,
+                },
+            )
 
     # Resolve or create Document
     if document_id is not None:
@@ -150,7 +153,34 @@ async def upload_document(
         status="pending",
     )
     session.add(version)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        race_version = await session.scalar(
+            select(DocumentVersion).where(
+                DocumentVersion.tenant_id == tenant.id,
+                DocumentVersion.content_hash == validated.content_hash,
+            )
+        )
+        if race_version:
+            race_job = await session.scalar(
+                select(IngestionJob)
+                .where(IngestionJob.document_version_id == race_version.id)
+                .order_by(IngestionJob.created_at.desc())
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={
+                    "deduplicated": True,
+                    "document_id": str(race_version.document_id),
+                    "document_version_id": str(race_version.id),
+                    "version_number": race_version.version_number,
+                    "job_id": str(race_job.id) if race_job else None,
+                    "status": race_job.status if race_job else race_version.status,
+                },
+            )
+        raise
 
     job = IngestionJob(
         tenant_id=tenant.id,
@@ -227,10 +257,12 @@ async def get_job_status(
     )
     if not job:
         raise HTTPException(status_code=404, detail="Ingestion job not found.")
+    doc = await session.get(Document, job.document_id)
     return {
         "job_id": str(job.id),
         "document_id": str(job.document_id),
         "document_version_id": str(job.document_version_id),
+        "filename": doc.filename if doc else None,
         "status": job.status,
         "total_pages": job.total_pages,
         "processed_pages": job.processed_pages,

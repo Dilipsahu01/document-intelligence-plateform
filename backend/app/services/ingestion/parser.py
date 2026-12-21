@@ -69,6 +69,115 @@ def _ocr_image_bytes(image_bytes: bytes) -> tuple[str, float]:
         return "", 0.0
 
 
+_VISION_OCR_PROMPT = (
+    "Extract all visible text from this document page with exact fidelity.\n"
+    "Rules:\n"
+    "- Preserve all names, roll/registration numbers, dates, percentages, and marks verbatim.\n"
+    "- Format any tables as clean GitHub-style Markdown tables (| col | col |).\n"
+    "- If non-English headings or labels appear alongside English (e.g., bilingual forms or marksheets), "
+    "preserve the exact English text and transcribe or translate non-English labels clearly without garbled symbols.\n"
+    "- Do not invent, guess, or add commentary."
+)
+
+_ALLOWED_NON_ASCII = set("₹°–—‘’“”•·±×÷≤≥≈%©®™")
+_WEIRD_ASCII_CHARS = set("{}\\~^`\ufffd")
+
+
+def _is_noisy_text(text: str, ocr_conf: float | None = None) -> bool:
+    """Detect garbled OCR or corrupted bilingual text layers without flagging clean tables."""
+    if ocr_conf is not None and ocr_conf < 0.65:
+        return True
+    stripped = text.strip()
+    if not stripped:
+        return False
+
+    non_space = [ch for ch in stripped if not ch.isspace() and ch not in "|-"]
+    if not non_space:
+        return False
+
+    weird_count = sum(
+        1
+        for ch in non_space
+        if ch in _WEIRD_ASCII_CHARS or (ord(ch) > 127 and ch not in _ALLOWED_NON_ASCII)
+    )
+    if (weird_count / len(non_space)) > 0.03:
+        return True
+
+    tokens = [t.strip(".,:;()|[]") for t in stripped.split()]
+    tokens = [t for t in tokens if t]
+    if len(tokens) >= 20:
+        single_alpha = sum(
+            1 for t in tokens if len(t) == 1 and t.isalpha() and t.lower() not in {"a", "i"}
+        )
+        if (single_alpha / len(tokens)) > 0.15:
+            return True
+    return False
+
+
+async def _extract_image_region_block(
+    img_bytes: bytes,
+    mime_type: str,
+    page_number: int,
+    bbox: dict[str, float],
+    min_ocr_chars: int = 20,
+    llm_provider: LLMProvider | None = None,
+    has_llm_key: bool = False,
+    enable_vision_fallback: bool = False,
+    emit_low_confidence_placeholder: bool = True,
+) -> ParsedBlock | None:
+    """Run Tesseract OCR on an image region, falling back to cloud Vision when sparse or noisy."""
+    ocr_text, ocr_conf = _ocr_image_bytes(img_bytes)
+    has_enough_chars = len(ocr_text.strip()) >= min_ocr_chars
+    noisy_or_low_conf = _is_noisy_text(ocr_text, ocr_conf)
+
+    if has_enough_chars and not noisy_or_low_conf:
+        return ParsedBlock(
+            text=ocr_text.strip(),
+            block_type="ocr",
+            page_number=page_number,
+            bbox=bbox,
+            confidence=round(ocr_conf, 3),
+            used_ocr=True,
+            low_confidence_scan=False,
+        )
+    if enable_vision_fallback and has_llm_key and llm_provider is not None:
+        vision_text = await llm_provider.extract_image_text(
+            img_bytes, mime_type=mime_type, prompt=_VISION_OCR_PROMPT
+        )
+        if vision_text.strip():
+            return ParsedBlock(
+                text=vision_text.strip(),
+                block_type="ocr",
+                page_number=page_number,
+                bbox=bbox,
+                confidence=0.9,
+                used_ocr=True,
+                low_confidence_scan=False,
+            )
+    if has_enough_chars:
+        return ParsedBlock(
+            text=ocr_text.strip(),
+            block_type="ocr",
+            page_number=page_number,
+            bbox=bbox,
+            confidence=round(ocr_conf, 3),
+            used_ocr=True,
+            low_confidence_scan=True,
+        )
+    if not emit_low_confidence_placeholder:
+        return None
+    fallback_text = ocr_text.strip() or "[Low-confidence scan: no readable text extracted]"
+    return ParsedBlock(
+        text=fallback_text,
+        block_type="ocr",
+        page_number=page_number,
+        bbox=bbox,
+        confidence=round(ocr_conf, 3),
+        used_ocr=True,
+        low_confidence_scan=True,
+    )
+
+
 async def _parse_pdf(
     data: bytes,
     llm_provider: LLMProvider | None = None,
@@ -78,6 +187,7 @@ async def _parse_pdf(
     doc = pymupdf.open(stream=data, filetype="pdf")
     blocks: list[ParsedBlock] = []
     used_ocr = False
+    seen_xrefs: set[int] = set()
 
     try:
         page_count = len(doc)
@@ -129,7 +239,8 @@ async def _parse_pdf(
             except Exception:
                 pass
 
-            # 2. Extract prose blocks outside detected table regions
+            # 2. Extract prose blocks outside detected table regions, sorted in row-major reading order
+            page_prose_blocks: list[ParsedBlock] = []
             text_dict = page.get_text("dict")
             for block in text_dict.get("blocks", []):
                 if block.get("type") != 0:
@@ -148,7 +259,7 @@ async def _parse_pdf(
                 if not block_text:
                     continue
                 page_text_chars += len(block_text)
-                blocks.append(
+                page_prose_blocks.append(
                     ParsedBlock(
                         text=block_text,
                         block_type="prose",
@@ -164,54 +275,112 @@ async def _parse_pdf(
                     )
                 )
 
-            # Tier 2 / 3 fallback: if native text layer is sparse, render page and run OCR / Vision
+            # Row-major sort (2% page-height buckets) keeps form labels paired with their values
+            page_prose_blocks.sort(
+                key=lambda b: (round((b.bbox or {}).get("y0", 0.0) * 50), (b.bbox or {}).get("x0", 0.0))
+            )
+
+            # Collect native table + prose blocks for this page first so we can check page-level noise
+            page_native_blocks: list[ParsedBlock] = []
+            # Native tables were already appended to blocks; move this page's tables into page_native_blocks
+            while blocks and blocks[-1].page_number == page_num and blocks[-1].block_type == "table":
+                page_native_blocks.append(blocks.pop())
+            page_native_blocks.reverse()
+            page_native_blocks.extend(page_prose_blocks)
+
+            # Tier 2 / 3 fallback: if native text layer is sparse, render page at 300 DPI and run OCR / Vision
             if page_text_chars < 40:
-                pix = page.get_pixmap(dpi=200)
+                blocks.extend(page_native_blocks)
+                pix = page.get_pixmap(dpi=300)
                 png_bytes = pix.tobytes("png")
-                ocr_text, ocr_conf = _ocr_image_bytes(png_bytes)
-                if len(ocr_text.strip()) >= 20:
+                block = await _extract_image_region_block(
+                    png_bytes,
+                    mime_type="image/png",
+                    page_number=page_num,
+                    bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
+                    min_ocr_chars=20,
+                    llm_provider=llm_provider,
+                    has_llm_key=has_llm_key,
+                    enable_vision_fallback=enable_vision_fallback,
+                    emit_low_confidence_placeholder=True,
+                )
+                if block is not None:
                     used_ocr = True
-                    blocks.append(
-                        ParsedBlock(
-                            text=ocr_text.strip(),
-                            block_type="ocr",
-                            page_number=page_num,
-                            bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                            confidence=round(ocr_conf, 3),
-                            used_ocr=True,
-                        )
-                    )
-                elif enable_vision_fallback and has_llm_key and llm_provider is not None:
-                    used_ocr = True
+                    blocks.append(block)
+            else:
+                page_native_text = "\n".join(b.text for b in page_native_blocks)
+                replaced_by_vision = False
+                if (
+                    _is_noisy_text(page_native_text)
+                    and enable_vision_fallback
+                    and has_llm_key
+                    and llm_provider is not None
+                ):
+                    vision_png = page.get_pixmap(dpi=200).tobytes("png")
                     vision_text = await llm_provider.extract_image_text(
-                        png_bytes, mime_type="image/png"
+                        vision_png, mime_type="image/png", prompt=_VISION_OCR_PROMPT
                     )
                     if vision_text.strip():
+                        used_ocr = True
+                        replaced_by_vision = True
                         blocks.append(
                             ParsedBlock(
                                 text=vision_text.strip(),
                                 block_type="ocr",
                                 page_number=page_num,
                                 bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                                confidence=0.85,
+                                confidence=0.9,
                                 used_ocr=True,
                                 low_confidence_scan=False,
                             )
                         )
-                else:
-                    used_ocr = True
-                    fallback_text = ocr_text.strip() or "[Low-confidence scan: no readable text extracted]"
-                    blocks.append(
-                        ParsedBlock(
-                            text=fallback_text,
-                            block_type="ocr",
+                if not replaced_by_vision:
+                    blocks.extend(page_native_blocks)
+                    # Region-level extraction for large embedded figures/diagrams on text-rich pages
+                    try:
+                        img_infos = page.get_image_info(xrefs=True)
+                    except Exception:
+                        img_infos = []
+                    for info in img_infos:
+                        xref = int(info.get("xref") or 0)
+                        if xref <= 0 or xref in seen_xrefs:
+                            continue
+                        ibbox = info.get("bbox")
+                        if not ibbox or len(ibbox) != 4:
+                            continue
+                        ix0, iy0, ix1, iy1 = ibbox
+                        if (ix1 - ix0) < width * 0.15 or (iy1 - iy0) < height * 0.12:
+                            continue
+                        icx, icy = (ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0
+                        if any(tx0 <= icx <= tx1 and ty0 <= icy <= ty1 for tx0, ty0, tx1, ty1 in table_bboxes):
+                            continue
+                        seen_xrefs.add(xref)
+                        try:
+                            clip = pymupdf.Rect(ix0, iy0, ix1, iy1) & rect
+                            if clip.is_empty:
+                                continue
+                            region_png = page.get_pixmap(clip=clip, dpi=300).tobytes("png")
+                        except Exception:
+                            continue
+                        region_block = await _extract_image_region_block(
+                            region_png,
+                            mime_type="image/png",
                             page_number=page_num,
-                            bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                            confidence=round(ocr_conf, 3),
-                            used_ocr=True,
-                            low_confidence_scan=True,
+                            bbox={
+                                "x0": round(clip.x0 / width, 4),
+                                "y0": round(clip.y0 / height, 4),
+                                "x1": round(clip.x1 / width, 4),
+                                "y1": round(clip.y1 / height, 4),
+                            },
+                            min_ocr_chars=20,
+                            llm_provider=llm_provider,
+                            has_llm_key=has_llm_key,
+                            enable_vision_fallback=enable_vision_fallback,
+                            emit_low_confidence_placeholder=False,
                         )
-                    )
+                        if region_block is not None:
+                            used_ocr = True
+                            blocks.append(region_block)
     finally:
         doc.close()
 
@@ -273,47 +442,18 @@ async def _parse_image(
     has_llm_key: bool = False,
     enable_vision_fallback: bool = False,
 ) -> ParseResult:
-    ocr_text, ocr_conf = _ocr_image_bytes(data)
-    blocks: list[ParsedBlock] = []
-    if len(ocr_text.strip()) >= 15:
-        blocks.append(
-            ParsedBlock(
-                text=ocr_text.strip(),
-                block_type="ocr",
-                page_number=1,
-                bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                confidence=round(ocr_conf, 3),
-                used_ocr=True,
-                low_confidence_scan=False,
-            )
-        )
-    elif enable_vision_fallback and has_llm_key and llm_provider is not None:
-        vision_text = await llm_provider.extract_image_text(data, mime_type=mime_type)
-        if vision_text.strip():
-            blocks.append(
-                ParsedBlock(
-                    text=vision_text.strip(),
-                    block_type="ocr",
-                    page_number=1,
-                    bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                    confidence=0.85,
-                    used_ocr=True,
-                    low_confidence_scan=False,
-                )
-            )
-    else:
-        fallback_text = ocr_text.strip() or "[Low-confidence scan: no readable text extracted]"
-        blocks.append(
-            ParsedBlock(
-                text=fallback_text,
-                block_type="ocr",
-                page_number=1,
-                bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
-                confidence=round(ocr_conf, 3),
-                used_ocr=True,
-                low_confidence_scan=True,
-            )
-        )
+    block = await _extract_image_region_block(
+        data,
+        mime_type=mime_type,
+        page_number=1,
+        bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
+        min_ocr_chars=15,
+        llm_provider=llm_provider,
+        has_llm_key=has_llm_key,
+        enable_vision_fallback=enable_vision_fallback,
+        emit_low_confidence_placeholder=True,
+    )
+    blocks = [block] if block is not None else []
     return ParseResult(blocks=blocks, page_count=1, used_ocr=True)
 
 

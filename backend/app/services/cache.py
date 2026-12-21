@@ -6,6 +6,7 @@ import time
 import uuid
 from functools import lru_cache
 import redis.asyncio as aioredis
+from redis.exceptions import RedisError
 
 from app.config import get_settings
 
@@ -17,8 +18,9 @@ class RedisCacheService:
         self._redis = aioredis.from_url(
             redis_url,
             decode_responses=True,
-            socket_connect_timeout=5,
-            socket_timeout=5,
+            socket_connect_timeout=10,
+            socket_timeout=10,
+            health_check_interval=30,
             retry_on_timeout=True,
         )
 
@@ -35,7 +37,10 @@ class RedisCacheService:
         return f"cache:{tenant_id}:{namespace}:{digest}"
 
     async def get_json(self, key: str) -> dict | list | None:
-        raw = await self._redis.get(key)
+        try:
+            raw = await self._redis.get(key)
+        except (RedisError, TimeoutError, OSError):
+            return None
         if raw is None:
             return None
         return json.loads(raw)
@@ -50,36 +55,45 @@ class RedisCacheService:
         ttl_seconds: int = 300,
     ) -> None:
         payload = json.dumps(value)
-        pipe = self._redis.pipeline()
-        pipe.set(key, payload, ex=ttl_seconds)
-        tenant_tag = f"tag:{tenant_id}:all"
-        pipe.sadd(tenant_tag, key)
-        pipe.expire(tenant_tag, ttl_seconds)
-        for doc_id in document_ids or []:
-            doc_tag = f"tag:{tenant_id}:doc:{doc_id}"
-            pipe.sadd(doc_tag, key)
-            pipe.expire(doc_tag, ttl_seconds)
-        await pipe.execute()
+        try:
+            pipe = self._redis.pipeline()
+            pipe.set(key, payload, ex=ttl_seconds)
+            tenant_tag = f"tag:{tenant_id}:all"
+            pipe.sadd(tenant_tag, key)
+            pipe.expire(tenant_tag, ttl_seconds)
+            for doc_id in document_ids or []:
+                doc_tag = f"tag:{tenant_id}:doc:{doc_id}"
+                pipe.sadd(doc_tag, key)
+                pipe.expire(doc_tag, ttl_seconds)
+            await pipe.execute()
+        except (RedisError, TimeoutError, OSError):
+            pass
 
     async def invalidate_document(self, tenant_id: uuid.UUID, document_id: uuid.UUID) -> int:
         """Purge all cached entries referencing a specific document."""
         doc_tag = f"tag:{tenant_id}:doc:{document_id}"
-        keys = list(await self._redis.smembers(doc_tag))
-        deleted = 0
-        if keys:
-            deleted = await self._redis.delete(*keys)
-        await self._redis.delete(doc_tag)
-        return int(deleted)
+        try:
+            keys = list(await self._redis.smembers(doc_tag))
+            deleted = 0
+            if keys:
+                deleted = await self._redis.delete(*keys)
+            await self._redis.delete(doc_tag)
+            return int(deleted)
+        except (RedisError, TimeoutError, OSError):
+            return 0
 
     async def invalidate_tenant(self, tenant_id: uuid.UUID) -> int:
         """Purge all cached entries for a tenant (e.g. on new version activation)."""
         tenant_tag = f"tag:{tenant_id}:all"
-        keys = list(await self._redis.smembers(tenant_tag))
-        deleted = 0
-        if keys:
-            deleted = await self._redis.delete(*keys)
-        await self._redis.delete(tenant_tag)
-        return int(deleted)
+        try:
+            keys = list(await self._redis.smembers(tenant_tag))
+            deleted = 0
+            if keys:
+                deleted = await self._redis.delete(*keys)
+            await self._redis.delete(tenant_tag)
+            return int(deleted)
+        except (RedisError, TimeoutError, OSError):
+            return 0
 
     async def close(self) -> None:
         await self._redis.aclose()
@@ -92,38 +106,41 @@ class SlidingWindowRateLimiter:
         self._redis = aioredis.from_url(
             redis_url,
             decode_responses=True,
-            socket_connect_timeout=5,
-            socket_timeout=5,
+            socket_connect_timeout=10,
+            socket_timeout=10,
+            health_check_interval=30,
             retry_on_timeout=True,
         )
         self.max_requests = max_requests
         self.window_seconds = window_seconds
 
     async def check(self, tenant_id: uuid.UUID) -> tuple[bool, int]:
-        """Return (allowed, retry_after_seconds)."""
+        """Return (allowed, retry_after_seconds); fails open on transient Redis timeouts."""
         now = time.time()
         window_start = now - self.window_seconds
         key = f"ratelimit:{tenant_id}"
         member = f"{now}:{uuid.uuid4().hex[:8]}"
 
-        pipe = self._redis.pipeline()
-        pipe.zremrangebyscore(key, 0, window_start)
-        pipe.zcard(key)
-        pipe.zadd(key, {member: now})
-        pipe.expire(key, self.window_seconds + 1)
-        _, current_count, _, _ = await pipe.execute()
+        try:
+            pipe = self._redis.pipeline()
+            pipe.zremrangebyscore(key, 0, window_start)
+            pipe.zcard(key)
+            pipe.zadd(key, {member: now})
+            pipe.expire(key, self.window_seconds + 1)
+            _, current_count, _, _ = await pipe.execute()
 
-        if current_count >= self.max_requests:
-            # Remove the speculative entry we just added
-            await self._redis.zrem(key, member)
-            oldest = await self._redis.zrange(key, 0, 0, withscores=True)
-            retry_after = (
-                max(1, int(self.window_seconds - (now - oldest[0][1])))
-                if oldest
-                else self.window_seconds
-            )
-            return False, retry_after
-        return True, 0
+            if current_count >= self.max_requests:
+                await self._redis.zrem(key, member)
+                oldest = await self._redis.zrange(key, 0, 0, withscores=True)
+                retry_after = (
+                    max(1, int(self.window_seconds - (now - oldest[0][1])))
+                    if oldest
+                    else self.window_seconds
+                )
+                return False, retry_after
+            return True, 0
+        except (RedisError, TimeoutError, OSError):
+            return True, 0
 
     async def close(self) -> None:
         await self._redis.aclose()
