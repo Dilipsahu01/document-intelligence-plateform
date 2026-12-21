@@ -128,11 +128,14 @@ async def test_upload_dedup_minio_and_worker_chunk_hash_reuse() -> None:
 
     try:
         transport = ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Tenant-ID": str(tenant_id), "X-Forwarded-For": f"test-{tenant_id}"},
+        ) as client:
             # 1. Magic-byte mismatch rejection (plain text disguised as .pdf)
             bad_res = await client.post(
                 "/api/documents/upload",
-                headers={"X-Tenant-ID": str(tenant_id)},
                 files={"file": ("evil.pdf", b"not actually a pdf file", "application/pdf")},
             )
             assert bad_res.status_code == 400
@@ -143,7 +146,6 @@ async def test_upload_dedup_minio_and_worker_chunk_hash_reuse() -> None:
             )
             up1 = await client.post(
                 "/api/documents/upload",
-                headers={"X-Tenant-ID": str(tenant_id)},
                 files={"file": ("report.pdf", pdf_v1, "application/pdf")},
                 data={"title": "Q3 Report"},
             )
@@ -158,7 +160,6 @@ async def test_upload_dedup_minio_and_worker_chunk_hash_reuse() -> None:
             # 3. Duplicate upload returns deduplicated=True
             dup = await client.post(
                 "/api/documents/upload",
-                headers={"X-Tenant-ID": str(tenant_id)},
                 files={"file": ("report.pdf", pdf_v1, "application/pdf")},
             )
             assert dup.status_code == 200

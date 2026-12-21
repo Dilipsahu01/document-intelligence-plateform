@@ -1,9 +1,8 @@
 """Jina AI and Cohere cloud embedding provider implementations."""
 
-import httpx
-
 from app.config import get_settings
 from app.services.providers.base import EmbeddingProvider
+from app.services.providers.http_pool import get_http_client
 
 
 class JinaEmbeddingProvider(EmbeddingProvider):
@@ -34,12 +33,12 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             "dimensions": self.dimensions,
             "input": texts,
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(self.BASE_URL, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()["data"]
-            data.sort(key=lambda item: item["index"])
-            return [item["embedding"] for item in data]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=60.0)
+        resp.raise_for_status()
+        data = resp.json()["data"]
+        data.sort(key=lambda item: item["index"])
+        return [item["embedding"] for item in data]
 
 
 class CohereEmbeddingProvider(EmbeddingProvider):
@@ -70,10 +69,10 @@ class CohereEmbeddingProvider(EmbeddingProvider):
             "input_type": input_type,
             "embedding_types": ["float"],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(self.BASE_URL, headers=headers, json=payload)
-            resp.raise_for_status()
-            return resp.json()["embeddings"]["float"]
+        client = get_http_client()
+        resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=60.0)
+        resp.raise_for_status()
+        return resp.json()["embeddings"]["float"]
 
 
 def get_embedding_provider() -> EmbeddingProvider:
