@@ -103,3 +103,19 @@ jobs:
     steps:
       - name: Trigger Vercel Deploy
         run: curl -fsSL -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}"
+
+      - name: Trigger Render API Deploy
+        env:
+          HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK"
+          fi
+
+      - name: Trigger Render Worker Deploy
+        env:
+          HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK"
+          fi
