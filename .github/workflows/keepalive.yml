@@ -1,0 +1,15 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    - cron: "0 0 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping API DB Endpoint
+        run: |
+          curl -fsS --max-time 60 "https://docintel-api-2cvb.onrender.com/api/documents" >/dev/null
+          echo "Supabase keep-alive ping succeeded."
