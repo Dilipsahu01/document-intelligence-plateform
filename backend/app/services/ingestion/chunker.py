@@ -1,9 +1,23 @@
 """Structure-aware chunker preserving tables, provenance, and chunk hashes."""
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 from app.services.ingestion.parser import ParsedBlock
+
+_CONTROL_CHARS_RE = re.compile(r"[\u200b-\u200d\ufeff\x00-\x08\x0b\x0c\x0e-\x1f]")
+_HYPHEN_LINEBREAK_RE = re.compile(r"([A-Za-z])-\s*\n\s*([A-Za-z])")
+_HORIZONTAL_SPACES_RE = re.compile(r"[ \t\r\f\v]+")
+
+
+def _clean_extracted_text(text: str, *, is_table: bool = False) -> str:
+    """Safely normalize extracted PDF/OCR text without mutating names, numbers, or SKUs."""
+    cleaned = _CONTROL_CHARS_RE.sub("", text)
+    if not is_table:
+        cleaned = _HYPHEN_LINEBREAK_RE.sub(r"\1\2", cleaned)
+    lines = [_HORIZONTAL_SPACES_RE.sub(" ", ln).strip() for ln in cleaned.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
 
 
 @dataclass(slots=True)
@@ -89,7 +103,7 @@ def chunk_blocks(
     # Coalesce consecutive prose/ocr blocks on the same page up to max_chars
     coalesced: list[ParsedBlock] = []
     for block in blocks:
-        text = block.text.strip()
+        text = _clean_extracted_text(block.text, is_table=(block.block_type == "table"))
         if not text:
             continue
         if (
