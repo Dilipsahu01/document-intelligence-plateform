@@ -115,6 +115,8 @@ export type StreamEventHandler = {
     ungrounded_tokens: string[];
     verified_numbers_count: number;
     grounding_warning: boolean;
+    confidence_pct?: number | null;
+    confidence_level?: "high" | "medium" | "low";
     trace_id: string;
   }) => void;
   onError?: (detail: string, retryAfter?: number) => void;

@@ -60,6 +60,8 @@ export interface ChatMessage {
   ungrounded_tokens?: string[];
   verified_numbers_count?: number;
   grounding_warning?: boolean;
+  confidence_pct?: number | null;
+  confidence_level?: "high" | "medium" | "low";
   feedback?: "up" | "down";
   status?: "completed" | "stopped" | "error" | "abstained";
   trace_id?: string;
