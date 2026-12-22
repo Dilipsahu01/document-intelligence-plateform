@@ -417,7 +417,7 @@ async def _ingest_benchmark_files(
                     Document.is_deleted.is_(False),
                 )
             )
-            if existing_ver and existing_ver.status == "indexed":
+            if existing_ver:
                 file_to_doc_id[file_path] = str(existing_ver.document_id)
                 continue
 
