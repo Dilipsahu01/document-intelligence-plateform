@@ -73,6 +73,11 @@ class FeedbackRequest(BaseModel):
     reason_code: str | None = Field(None, max_length=64)
 
 
+_GREETING_RE = re.compile(
+    r"^\s*(?:hi+|hello+|hey+|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks?|thank\s+you)[!.\s?]*$",
+    re.IGNORECASE,
+)
+
 _INVENTORY_QUERY_RE = re.compile(
     r"^(?!.*\b(?:in|from|inside|of)\s+(?:this|the)\s+document\b)"
     r"(?:please\s+)?(?:what|which|list|show|how many|do (?:we|you) have|are there)"
@@ -185,7 +190,16 @@ async def stream_chat(
         search_query = payload.query
 
         try:
-            if _INVENTORY_QUERY_RE.search(payload.query):
+            if _GREETING_RE.search(payload.query):
+                accumulated = (
+                    "Hello! I'm your Document Intelligence Assistant. "
+                    "Upload a document or ask a question about your indexed files and I'll answer with verified citations."
+                )
+                answer_source = "general_knowledge"
+                grounding_verified = True
+                yield _sse_event("token", {"text": accumulated})
+                yield _sse_event("citations", {"citations": []})
+            elif _INVENTORY_QUERY_RE.search(payload.query):
                 docs = (
                     await session.scalars(
                         select(Document)
@@ -371,6 +385,17 @@ async def stream_chat(
             )
             session.add(assistant_msg)
             await session.commit()
+            confidence_pct: int | None = None
+            confidence_level: str = "high"
+            if top_rerank_score is not None:
+                confidence_pct = round(min(max(top_rerank_score, 0.0), 1.0) * 100)
+                if not grounding_verified or confidence_pct < 50:
+                    confidence_level = "low"
+                elif confidence_pct < 80:
+                    confidence_level = "medium"
+            elif answer_source == "document_grounded" and not grounding_verified:
+                confidence_level = "low"
+
             yield _sse_event(
                 "done",
                 {
@@ -382,6 +407,8 @@ async def stream_chat(
                     "ungrounded_tokens": ungrounded_tokens,
                     "verified_numbers_count": verified_numbers_count,
                     "grounding_warning": not grounding_verified,
+                    "confidence_pct": confidence_pct,
+                    "confidence_level": confidence_level,
                     "trace_id": trace_id,
                 },
             )
