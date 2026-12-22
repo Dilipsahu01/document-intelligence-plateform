@@ -77,6 +77,41 @@ def _normalize_text(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w.%$-]", " ", s.lower())).strip()
 
 
+def _is_evidence_hit(chunk_doc_id: str, chunk_text: str, item: BenchmarkItem) -> bool:
+    """Return True if the chunk belongs to the target doc AND contains the target evidence."""
+    if not item.document_id or chunk_doc_id != item.document_id:
+        return False
+    chunk_norm = _normalize_text(chunk_text)
+    if not chunk_norm:
+        return False
+
+    if item.evidence_hint:
+        hint_norm = _normalize_text(item.evidence_hint)
+        if len(hint_norm) >= 32 and hint_norm[:48] in chunk_norm:
+            return True
+        hint_tokens = [t for t in hint_norm.split() if len(t) >= 4]
+        if hint_tokens:
+            matched = sum(1 for t in hint_tokens if t in chunk_norm)
+            if matched / len(hint_tokens) >= 0.5:
+                return True
+
+    exp_norm = _normalize_text(item.expected_answer)
+    if not exp_norm:
+        return False
+    if exp_norm in chunk_norm:
+        return True
+    exp_nums = re.findall(r"\d+(?:\.\d+)?", exp_norm.replace(",", ""))
+    chunk_nums = set(re.findall(r"\d+(?:\.\d+)?", chunk_norm.replace(",", "")))
+    if exp_nums and all(n in chunk_nums for n in exp_nums):
+        return True
+    exp_tokens = [t for t in exp_norm.split() if len(t) >= 3]
+    if exp_tokens:
+        matched = sum(1 for t in exp_tokens if t in chunk_norm)
+        if matched / len(exp_tokens) >= 0.5:
+            return True
+    return False
+
+
 def _check_numeric_or_span_match(predicted: str, expected: str, expected_abstain: bool) -> bool:
     if expected_abstain:
         low = predicted.lower()
@@ -551,11 +586,11 @@ async def run_benchmarks(*, cleanup: bool = False) -> None:
             for idx, item in enumerate(all_items, start=1):
                 t0 = time.perf_counter()
 
-                # 1. Dense-only baseline retrieval
+                # 1. Dense-only baseline retrieval (evidence-level)
                 q_vecs = await embedder.embed_texts([item.question], task="retrieval.query")
                 dense_rows = (
                     await session.execute(
-                        select(Chunk.document_id)
+                        select(Chunk.document_id, Chunk.content)
                         .join(Document, Document.id == Chunk.document_id)
                         .where(
                             Chunk.tenant_id == tenant_id,
@@ -567,15 +602,18 @@ async def run_benchmarks(*, cleanup: bool = False) -> None:
                         .limit(5)
                     )
                 ).all()
-                dense_doc_ids = [str(r[0]) for r in dense_rows]
-                dense_r5 = 1.0 if (item.expected_abstain or item.document_id in dense_doc_ids) else 0.0
-                dense_mrr = 1.0 if item.expected_abstain else (
-                    1.0 / (dense_doc_ids.index(item.document_id) + 1)
-                    if item.document_id in dense_doc_ids
+                dense_hits = [
+                    _is_evidence_hit(str(r[0]), str(r[1] or ""), item)
+                    for r in dense_rows
+                ]
+                dense_r5 = 1.0 if any(dense_hits) else 0.0
+                dense_mrr = (
+                    1.0 / (dense_hits.index(True) + 1)
+                    if any(dense_hits)
                     else 0.0
                 )
 
-                # 2. Hybrid + Reranker + Confidence Gate
+                # 2. Hybrid + Reranker + Confidence Gate (evidence-level)
                 gate = await retrieve_with_confidence_gate(
                     session,
                     tenant_id=tenant_id,
@@ -587,11 +625,14 @@ async def run_benchmarks(*, cleanup: bool = False) -> None:
                     fast_model=settings.llm_fast_model,
                     top_k=5,
                 )
-                hybrid_doc_ids = [c.document_id for c in gate.chunks]
-                hybrid_r5 = 1.0 if (item.expected_abstain or item.document_id in hybrid_doc_ids) else 0.0
-                hybrid_mrr = 1.0 if item.expected_abstain else (
-                    1.0 / (hybrid_doc_ids.index(item.document_id) + 1)
-                    if item.document_id in hybrid_doc_ids
+                hybrid_hits = [
+                    _is_evidence_hit(c.document_id, c.content, item)
+                    for c in gate.chunks
+                ]
+                hybrid_r5 = 1.0 if any(hybrid_hits) else 0.0
+                hybrid_mrr = (
+                    1.0 / (hybrid_hits.index(True) + 1)
+                    if any(hybrid_hits)
                     else 0.0
                 )
 
@@ -688,15 +729,17 @@ async def run_benchmarks(*, cleanup: bool = False) -> None:
 
 def _summarize(group: list[ItemResult]) -> dict[str, float]:
     n = len(group) or 1
+    answerable = [r for r in group if not r.item.expected_abstain]
+    ret_n = len(answerable) or 1
     latencies = sorted(r.latency_ms for r in group)
     p90_idx = min(len(latencies) - 1, math.ceil(0.90 * len(latencies)) - 1) if latencies else 0
     p95_idx = min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1) if latencies else 0
     return {
         "count": len(group),
-        "dense_r5": sum(r.dense_recall_5 for r in group) / n,
-        "dense_mrr": sum(r.dense_mrr for r in group) / n,
-        "hybrid_r5": sum(r.hybrid_recall_5 for r in group) / n,
-        "hybrid_mrr": sum(r.hybrid_mrr for r in group) / n,
+        "dense_r5": sum(r.dense_recall_5 for r in answerable) / ret_n,
+        "dense_mrr": sum(r.dense_mrr for r in answerable) / ret_n,
+        "hybrid_r5": sum(r.hybrid_recall_5 for r in answerable) / ret_n,
+        "hybrid_mrr": sum(r.hybrid_mrr for r in answerable) / ret_n,
         "numeric_match": sum(1 for r in group if r.numeric_match) / n,
         "llm_judge": sum(1 for r in group if r.llm_judge_correct) / n,
         "grounding_rate": sum(1 for r in group if r.grounding_verified) / n,
