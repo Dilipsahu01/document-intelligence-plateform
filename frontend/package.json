@@ -9,19 +9,19 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@tailwindcss/postcss": "^4.2.2",
+    "@tailwindcss/postcss": "^4.3.5",
     "axios": "^1.22.0",
     "clsx": "^2.1.0",
     "next": "latest",
-    "react": "19.0.0",
-    "react-dom": "19.0.0",
-    "tailwind-merge": "^2.2.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "^2.6.2"
   },
   "devDependencies": {
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "autoprefixer": "^10.4.17",
+    "autoprefixer": "^10.7.1",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.2.2",
     "typescript": "latest"
