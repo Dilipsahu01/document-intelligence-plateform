@@ -8,10 +8,10 @@ A **42-question stratified evaluation** was executed across three industry bench
 
 | Benchmark | N | Dense R@5 | Dense MRR | Hybrid+Rerank R@5 | Hybrid+Rerank MRR | Numeric/Span Match | LLM-Judge Correct | Grounding Pass Rate | p50 Latency | p90 Latency | p95 Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **FinanceBench** | 12 | 1.000 | 1.000 | 1.000 | 1.000 | 41.7% | 66.7% | 75.0% | 3453 ms | 6210 ms | 8722 ms |
-| **TAT-QA** | 15 | 1.000 | 1.000 | 1.000 | 0.950 | 73.3% | 86.7% | 86.7% | 3095 ms | 8933 ms | 18035 ms |
-| **DocVQA** | 15 | 0.800 | 0.750 | 0.867 | 0.867 | 60.0% | 66.7% | 86.7% | 2892 ms | 10562 ms | 14564 ms |
-| **Overall** | 42 | 0.929 | 0.911 | 0.952 | 0.935 | 59.5% | 73.8% | 83.3% | 3294 ms | 8722 ms | 10562 ms |
+| **FinanceBench** | 12 | 1.000 | 0.817 | 0.900 | 0.703 | 41.7% | 66.7% | 75.0% | 5099 ms | 14674 ms | 14685 ms |
+| **TAT-QA** | 15 | 0.933 | 0.933 | 0.933 | 0.850 | 73.3% | 86.7% | 86.7% | 5168 ms | 8520 ms | 24395 ms |
+| **DocVQA** | 15 | 0.733 | 0.733 | 0.867 | 0.867 | 60.0% | 66.7% | 86.7% | 5246 ms | 9650 ms | 11167 ms |
+| **Overall** | 42 | 0.875 | 0.829 | 0.900 | 0.820 | 59.5% | 73.8% | 83.3% | 5164 ms | 9650 ms | 14674 ms |
 
 ## Top 3 Failure Cases & Root-Cause Diagnosis
 
