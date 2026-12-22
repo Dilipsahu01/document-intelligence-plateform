@@ -153,6 +153,15 @@ class GeminiLLMProvider(LLMProvider):
                 contents.append({"role": role, "parts": [{"text": msg["content"]}]})
         return system_instruction, contents
 
+    @staticmethod
+    def _extract_gemini_text(data: dict) -> str:
+        """Safely extract text from Gemini generateContent JSON responses."""
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts") or []
+        return "".join(part.get("text", "") for part in parts if isinstance(part, dict))
+
     async def generate(
         self,
         messages: list[dict[str, str]],
@@ -180,7 +189,7 @@ class GeminiLLMProvider(LLMProvider):
                     await asyncio.sleep(min(retry_after, 15.0))
                     continue
             resp.raise_for_status()
-            return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            return self._extract_gemini_text(resp.json())
         raise RuntimeError("Gemini LLM request failed after retries.")
 
     async def stream(
@@ -239,9 +248,16 @@ class GeminiLLMProvider(LLMProvider):
         }
         url = f"{self.BASE_URL}/{self.vision_model}:generateContent?key={self.api_key}"
         client = get_http_client()
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        for attempt in range(4):
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < 3:
+                    retry_after = float(resp.headers.get("Retry-After", 2 ** (attempt + 1)))
+                    await asyncio.sleep(min(retry_after, 15.0))
+                    continue
+            resp.raise_for_status()
+            return self._extract_gemini_text(resp.json())
+        raise RuntimeError("Gemini Vision request failed after retries.")
 
 
 class AnthropicLLMProvider(LLMProvider):
