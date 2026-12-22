@@ -365,6 +365,8 @@ export default function ChatSection() {
                   ungrounded_tokens: payload.ungrounded_tokens,
                   verified_numbers_count: payload.verified_numbers_count,
                   grounding_warning: payload.grounding_warning,
+                  confidence_pct: payload.confidence_pct,
+                  confidence_level: payload.confidence_level,
                   status: payload.status as ChatMessage["status"],
                   trace_id: payload.trace_id,
                 };
@@ -569,38 +571,36 @@ export default function ChatSection() {
                   <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2 flex-wrap">
                       {msg.answer_source === "document_grounded" &&
-                        msg.grounding_verified === true && (
+                        msg.grounding_verified === true &&
+                        (msg.confidence_pct == null || msg.confidence_pct >= 80) && (
                           <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
-                            Verified from Documents
-                            {(msg.verified_numbers_count ?? 0) > 0
-                              ? ` (${msg.verified_numbers_count})`
-                              : ""}
+                            Verified
+                            {msg.confidence_pct != null ? ` · ${msg.confidence_pct}%` : ""}
                           </span>
                         )}
-                      {msg.answer_source === "general_knowledge" && (
-                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
-                          General AI Explanation — Not in Documents
-                        </span>
-                      )}
                       {msg.answer_source === "document_grounded" &&
-                        msg.grounding_verified === false && (
+                        (msg.grounding_verified === false ||
+                          (msg.confidence_pct != null && msg.confidence_pct < 80)) && (
                           <span
                             className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium"
                             title={
                               msg.ungrounded_tokens?.length
-                                ? `Ungrounded: ${msg.ungrounded_tokens.join(", ")}`
-                                : undefined
+                                ? `Check source for: ${msg.ungrounded_tokens.join(", ")}`
+                                : "Verify against cited source"
                             }
                           >
-                            Low Confidence — Verify Source
-                            {msg.ungrounded_tokens?.length
-                              ? ` (${msg.ungrounded_tokens.slice(0, 3).join(", ")})`
-                              : ""}
+                            Verify Source
+                            {msg.confidence_pct != null ? ` · ${msg.confidence_pct}%` : ""}
                           </span>
                         )}
+                      {msg.answer_source === "general_knowledge" && (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                          General AI
+                        </span>
+                      )}
                       {msg.status === "abstained" && (
                         <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 font-medium">
-                          Low-confidence abstention
+                          No matching docs
                         </span>
                       )}
                     </div>
