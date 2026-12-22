@@ -105,9 +105,17 @@ jobs:
         run: curl -fsSL -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}"
 
       - name: Trigger Render API Deploy
-        if: ${{ secrets.RENDER_API_DEPLOY_HOOK != '' }}
-        run: curl -fsSL -X POST "${{ secrets.RENDER_API_DEPLOY_HOOK }}"
+        env:
+          HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK"
+          fi
 
       - name: Trigger Render Worker Deploy
-        if: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK != '' }}
-        run: curl -fsSL -X POST "${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}"
+        env:
+          HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK"
+          fi
