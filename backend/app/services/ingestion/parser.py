@@ -33,21 +33,22 @@ class ParseResult:
     used_ocr: bool = False
 
 
-def _ocr_image_bytes(image_bytes: bytes) -> tuple[str, float]:
+def _ocr_image_bytes(image_bytes: bytes, *, low_memory_mode: bool = False) -> tuple[str, float]:
     """Preprocess image (EXIF, grayscale, bounded upscale, autocontrast, sharpen) and run Tesseract OCR."""
     img = Image.open(io.BytesIO(image_bytes))
     try:
         img = ImageOps.exif_transpose(img)
         gray = ImageOps.grayscale(img)
-        if gray.width < 1000 and max(gray.width, gray.height) * 2 <= 1800:
+        max_dim = 1200 if low_memory_mode else 2000
+        if not low_memory_mode and gray.width < 1000 and max(gray.width, gray.height) * 2 <= 1800:
             gray = gray.resize(
                 (gray.width * 2, gray.height * 2),
                 resample=Image.Resampling.BICUBIC,
             )
-        elif max(gray.width, gray.height) > 2000:
-            ratio = 2000.0 / max(gray.width, gray.height)
+        elif max(gray.width, gray.height) > max_dim:
+            ratio = float(max_dim) / max(gray.width, gray.height)
             gray = gray.resize(
-                (int(gray.width * ratio), int(gray.height * ratio)),
+                (max(1, int(gray.width * ratio)), max(1, int(gray.height * ratio))),
                 resample=Image.Resampling.BILINEAR,
             )
         gray = ImageOps.autocontrast(gray, cutoff=1)
@@ -147,9 +148,10 @@ async def _extract_image_region_block(
     has_llm_key: bool = False,
     enable_vision_fallback: bool = False,
     emit_low_confidence_placeholder: bool = True,
+    low_memory_mode: bool = False,
 ) -> ParsedBlock | None:
     """Run Tesseract OCR on an image region, falling back to cloud Vision when sparse or noisy."""
-    ocr_text, ocr_conf = _ocr_image_bytes(img_bytes)
+    ocr_text, ocr_conf = _ocr_image_bytes(img_bytes, low_memory_mode=low_memory_mode)
     has_enough_chars = len(ocr_text.strip()) >= min_ocr_chars
     noisy_or_low_conf = _is_noisy_text(ocr_text, ocr_conf)
 
@@ -329,6 +331,7 @@ async def _parse_pdf(
                     has_llm_key=has_llm_key,
                     enable_vision_fallback=enable_vision_fallback,
                     emit_low_confidence_placeholder=True,
+                    low_memory_mode=low_memory_mode,
                 )
                 if block is not None:
                     used_ocr = True
@@ -480,7 +483,30 @@ async def _parse_image(
     llm_provider: LLMProvider | None = None,
     has_llm_key: bool = False,
     enable_vision_fallback: bool = False,
+    low_memory_mode: bool = False,
 ) -> ParseResult:
+    # In 512MB low-memory mode, call cloud Vision directly to avoid 300MB Tesseract subprocess spikes
+    if low_memory_mode and enable_vision_fallback and has_llm_key and llm_provider is not None:
+        vision_text = await llm_provider.extract_image_text(
+            data, mime_type=mime_type, prompt=_VISION_OCR_PROMPT
+        )
+        if vision_text.strip():
+            return ParseResult(
+                blocks=[
+                    ParsedBlock(
+                        text=vision_text.strip(),
+                        block_type="ocr",
+                        page_number=1,
+                        bbox={"x0": 0.0, "y0": 0.0, "x1": 1.0, "y1": 1.0},
+                        confidence=0.9,
+                        used_ocr=True,
+                        low_confidence_scan=False,
+                    )
+                ],
+                page_count=1,
+                used_ocr=True,
+            )
+
     block = await _extract_image_region_block(
         data,
         mime_type=mime_type,
@@ -491,6 +517,7 @@ async def _parse_image(
         has_llm_key=has_llm_key,
         enable_vision_fallback=enable_vision_fallback,
         emit_low_confidence_placeholder=True,
+        low_memory_mode=low_memory_mode,
     )
     blocks = [block] if block is not None else []
     return ParseResult(blocks=blocks, page_count=1, used_ocr=True)
@@ -525,5 +552,6 @@ async def parse_document(
             llm_provider=llm_provider,
             has_llm_key=has_llm_key,
             enable_vision_fallback=enable_vision_fallback,
+            low_memory_mode=low_memory_mode,
         )
     raise ValueError(f"Unsupported MIME type for parsing: {mime_type}")
