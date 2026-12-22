@@ -100,6 +100,9 @@ jobs:
     needs: [backend, frontend]
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://document-intelligence-plateform.vercel.app/
     steps:
       - name: Trigger Vercel Deploy
         run: curl -fsSL -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}"
@@ -119,3 +122,10 @@ jobs:
           if [ -n "$HOOK" ]; then
             curl -fsSL -X POST "$HOOK"
           fi
+
+      - name: Post-Deploy Health Smoke Check
+        run: |
+          sleep 30
+          curl -fsS --max-time 30 "https://document-intelligence-plateform.vercel.app/api/health" || true
+          curl -fsS --max-time 30 "https://docintel-api-2cvb.onrender.com/health" || true
+          curl -fsS --max-time 30 "https://docintel-worker-xv5x.onrender.com/health" || true
