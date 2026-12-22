@@ -14,7 +14,7 @@ from app.db.models import Chunk, Document, DocumentVersion, IngestionJob, Tenant
 from app.db.session import create_engine_and_sessionmaker
 from app.main import app
 from app.services.ingestion.chunker import chunk_blocks
-from app.services.ingestion.parser import parse_document
+from app.services.ingestion.parser import _is_noisy_text, parse_document
 from app.services.providers.base import EmbeddingProvider, LLMProvider
 from app.services.storage import get_storage_service
 from app.worker import process_ingestion_job
@@ -228,3 +228,93 @@ async def test_upload_dedup_minio_and_worker_chunk_hash_reuse() -> None:
                 await session.delete(t)
                 await session.commit()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scan_coverage_and_ocr_anomaly_signals() -> None:
+    """Verify full-page scan (>70% image area) and mid-word/casing OCR anomaly detection."""
+    class FakeVisionLLM(LLMProvider):
+        def __init__(self) -> None:
+            self.vision_calls = 0
+
+        async def generate(self, messages, *, model=None, temperature=0.2, max_tokens=1024) -> str:
+            return ""
+
+        async def stream(self, messages, *, model=None, temperature=0.2, max_tokens=1024):
+            yield ""
+
+        async def extract_image_text(self, image_bytes: bytes, mime_type: str = "image/png", prompt: str = "") -> str:
+            self.vision_calls += 1
+            return "Student Name: DILIP SAHU\nTotal Marks: 430 / 500 (86.00%)"
+
+    # Signal 3: Mid-word OCR symbols and erratic mixed-case anomalies
+    assert _is_noisy_text("rFr< fuq qrot lFrqfterr+iqiff SUNITASAHU")
+    assert _is_noisy_text(
+        "Dtltp sAHU ciiryq FtRsr DtvtstoN CHEltllSTRY JAIPTJR MoHAN LALSAHU "
+        "SUNITASAHU obraiNed tOtAl mArKs fIrSt dIvIsIoN"
+    )
+    assert not _is_noisy_text(
+        "FastAPI with PyMuPDF and PostgreSQL computes α + β ≤ γ for Q3 revenue $12,450M (+15.3%)."
+    )
+
+    # Create an A4-proportioned PNG in memory for embedding in PDFs
+    img_buf = io.BytesIO()
+    Image.new("RGB", (300, 424), color="white").save(img_buf, format="PNG")
+    png_bytes = img_buf.getvalue()
+
+    # Signal 1A: PDF with >70% full-page raster image + hidden OCR text triggers Vision
+    scan_doc = pymupdf.open()
+    p1 = scan_doc.new_page(width=595, height=842)
+    p1.insert_image(pymupdf.Rect(10, 10, 585, 832), stream=png_bytes)
+    p1.insert_text((72, 72), "Hidden scanner OCR layer with clean-looking ASCII words", render_mode=3)
+    scan_pdf_bytes = scan_doc.tobytes()
+    scan_doc.close()
+
+    vision_llm = FakeVisionLLM()
+    res_scan = await parse_document(
+        scan_pdf_bytes,
+        "application/pdf",
+        llm_provider=vision_llm,
+        has_llm_key=True,
+        enable_vision_fallback=True,
+        low_memory_mode=True,
+    )
+    assert vision_llm.vision_calls == 1
+    assert res_scan.used_ocr is True
+    assert "DILIP SAHU" in res_scan.blocks[0].text
+
+    # Signal 1B: Digital PDF with small (<20%) logo + clean native text skips Vision
+    digital_doc = pymupdf.open()
+    p2 = digital_doc.new_page(width=595, height=842)
+    p2.insert_image(pymupdf.Rect(20, 20, 100, 100), stream=png_bytes)
+    p2.insert_text((72, 160), "Clean digital financial report: Revenue grew 24% to $4.2M in Q3.")
+    digital_pdf_bytes = digital_doc.tobytes()
+    digital_doc.close()
+
+    vision_llm_2 = FakeVisionLLM()
+    res_digital = await parse_document(
+        digital_pdf_bytes,
+        "application/pdf",
+        llm_provider=vision_llm_2,
+        has_llm_key=True,
+        enable_vision_fallback=True,
+        low_memory_mode=True,
+    )
+    assert vision_llm_2.vision_calls == 0
+    assert res_digital.used_ocr is False
+    assert "Revenue grew 24%" in res_digital.blocks[0].text
+
+    # Safe text normalization: rejoin hyphenated line breaks and strip zero-width chars
+    from app.services.ingestion.parser import ParsedBlock
+
+    cleaned_chunks = chunk_blocks(
+        [
+            ParsedBlock(
+                text="This   cert-\nifies\u200b   DILIP SAHU  for  BT24CS028.",
+                block_type="prose",
+                page_number=1,
+            )
+        ],
+        document_title="Test",
+    )
+    assert "certifies DILIP SAHU for BT24CS028." in cleaned_chunks[0].content

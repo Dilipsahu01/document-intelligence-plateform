@@ -2,6 +2,7 @@
 
 import gc
 import io
+import re
 from dataclasses import dataclass, field
 import pymupdf
 from docx import Document as DocxDocument
@@ -92,6 +93,28 @@ _VISION_OCR_PROMPT = (
 
 _ALLOWED_NON_ASCII = set("₹°–—‘’“”•·±×÷≤≥≈%©®™")
 _WEIRD_ASCII_CHARS = set("{}\\~^`\ufffd")
+_MID_WORD_SYMBOL_RE = re.compile(r"\b[A-Za-z0-9]+[<>?+|\\{}\[\]~^]+[A-Za-z0-9]*")
+_MIXED_CASE_ANOMALY_RE = re.compile(
+    r"\b(?:[A-Z][a-z]+[A-Z]|[a-z]+[A-Z]|[A-Z]{2,}[a-z]+[A-Z])[a-zA-Z]*\b"
+)
+
+
+def _has_full_page_scan(page: pymupdf.Page, page_area: float) -> bool:
+    """Detect scanned PDF pages with >70% full-page raster image coverage."""
+    if page_area <= 0:
+        return False
+    try:
+        for info in page.get_image_info(xrefs=False):
+            bbox = info.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            ix0, iy0, ix1, iy1 = bbox
+            img_area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+            if (img_area / page_area) > 0.70:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _is_allowed_unicode_char(ch: str) -> bool:
@@ -129,8 +152,15 @@ def _is_noisy_text(text: str, ocr_conf: float | None = None) -> bool:
     if (weird_count / len(non_space)) > 0.03:
         return True
 
+    if len(_MID_WORD_SYMBOL_RE.findall(stripped)) >= 2:
+        return True
+
     tokens = [t.strip(".,:;()|[]") for t in stripped.split()]
     tokens = [t for t in tokens if t]
+    if len(tokens) >= 15:
+        mixed_case_count = len(_MIXED_CASE_ANOMALY_RE.findall(stripped))
+        if mixed_case_count >= 5 and (mixed_case_count / len(tokens)) > 0.08:
+            return True
     if len(tokens) >= 20:
         single_alpha = sum(
             1 for t in tokens if len(t) == 1 and t.isalpha() and t.lower() not in {"a", "i"}
@@ -340,14 +370,17 @@ async def _parse_pdf(
                     blocks.append(block)
             else:
                 page_native_text = "\n".join(b.text for b in page_native_blocks)
+                is_scan_page = _has_full_page_scan(page, width * height)
                 replaced_by_vision = False
                 if (
-                    _is_noisy_text(page_native_text)
+                    (is_scan_page or _is_noisy_text(page_native_text))
                     and enable_vision_fallback
                     and has_llm_key
                     and llm_provider is not None
                 ):
-                    vision_png = page.get_pixmap(dpi=200).tobytes("png")
+                    vision_pix = page.get_pixmap(dpi=150 if low_memory_mode else 200)
+                    vision_png = vision_pix.tobytes("png")
+                    vision_pix = None
                     vision_text = await llm_provider.extract_image_text(
                         vision_png, mime_type="image/png", prompt=_VISION_OCR_PROMPT
                     )
