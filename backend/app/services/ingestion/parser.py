@@ -79,13 +79,15 @@ def _ocr_image_bytes(image_bytes: bytes, *, low_memory_mode: bool = False) -> tu
 
 
 _VISION_OCR_PROMPT = (
-    "Extract all visible text from this document page with exact fidelity.\n"
+    "Analyze this document page or image with exact fidelity for search indexing.\n"
     "Rules:\n"
-    "- Preserve all names, roll/registration numbers, dates, percentages, and marks verbatim.\n"
-    "- Format any tables as clean GitHub-style Markdown tables (| col | col |).\n"
-    "- If non-English headings or labels appear alongside English (e.g., bilingual forms or marksheets), "
-    "preserve the exact English text and transcribe or translate non-English labels clearly without garbled symbols.\n"
-    "- Do not invent, guess, or add commentary."
+    "- Printed text & forms: Preserve all names, roll/registration numbers, dates, percentages, and values verbatim.\n"
+    "- Tables: Format as clean GitHub-style Markdown tables (| col | col |).\n"
+    "- Charts, graphs, or plots: State the chart type, axes/labels, key trends, peaks/ranges, parameter relationships, "
+    "and list all labeled diagnostic/numeric values verbatim.\n"
+    "- Photos or scenes with little/no text: Concisely describe the visible subjects, objects, and setting.\n"
+    "- Non-English labels: Preserve English verbatim and transcribe or translate non-English labels clearly without garbled symbols.\n"
+    "- Do not invent unseen numbers."
 )
 
 _ALLOWED_NON_ASCII = set("₹°–—‘’“”•·±×÷≤≥≈%©®™")

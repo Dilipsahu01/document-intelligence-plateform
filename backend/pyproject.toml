@@ -1,6 +1,6 @@
 [project]
 name = "docintel-backend"
-version = "2.2.3"
+version = "2.3.0"
 description = "Cloud-native Production RAG Document Intelligence Platform API & Worker"
 requires-python = ">=3.11"
 dependencies = [
