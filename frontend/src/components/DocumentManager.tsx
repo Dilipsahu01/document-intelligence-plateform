@@ -17,12 +17,12 @@ import type {
 
 const STAGE_LABELS: Record<string, string> = {
   queued: "Queued",
-  parsing: "Parsing layout",
-  ocr: "Running OCR",
-  chunking: "Chunking",
-  embedding: "Embedding",
+  parsing: "Analyzing document",
+  ocr: "Extracting text & visuals",
+  chunking: "Structuring chunks",
+  embedding: "Indexing vectors",
   indexed: "Indexed",
-  failed: "Failed",
+  failed: "Needs attention",
 };
 
 export default function DocumentManager() {
@@ -203,23 +203,34 @@ export default function DocumentManager() {
           {Object.values(activeJobs).map((job) => (
             <div
               key={job.job_id}
-              className="flex items-center justify-between px-4 py-2.5 bg-white border border-zinc-200 rounded-xl text-xs"
+              className="px-4 py-2.5 bg-white border border-zinc-200 rounded-xl text-xs space-y-1"
             >
-              <span className="font-medium text-zinc-700 truncate">
-                {job.filename || `Document ${job.document_id.slice(0, 8)}`}
-                {job.total_pages > 0 ? ` (${job.processed_pages}/${job.total_pages} pages)` : ""}
-              </span>
-              <span
-                className={`px-2.5 py-0.5 rounded-full font-semibold ${
-                  job.status === "indexed"
-                    ? "bg-emerald-50 text-emerald-700"
-                    : job.status === "failed"
-                    ? "bg-red-50 text-red-700"
-                    : "bg-blue-50 text-blue-700"
-                }`}
-              >
-                {STAGE_LABELS[job.status] || job.status}
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-zinc-700 truncate">
+                  {job.filename || `Document ${job.document_id.slice(0, 8)}`}
+                  {job.total_pages > 0 ? ` (${job.processed_pages}/${job.total_pages} pages)` : ""}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full font-semibold shrink-0 ${
+                    job.status === "indexed"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : job.status === "failed"
+                      ? "bg-amber-50 text-amber-700"
+                      : job.error_message?.startsWith("Retry attempt")
+                      ? "bg-amber-50 text-amber-700"
+                      : "bg-blue-50 text-blue-700"
+                  }`}
+                >
+                  {job.error_message?.startsWith("Retry attempt") && job.status !== "failed" && job.status !== "indexed"
+                    ? "Retrying (2/2)"
+                    : STAGE_LABELS[job.status] || job.status}
+                </span>
+              </div>
+              {job.status === "failed" && (
+                <p className="text-[11px] text-amber-700">
+                  Unable to process this file automatically. Please try re-uploading a cleaner or smaller copy.
+                </p>
+              )}
             </div>
           ))}
         </div>

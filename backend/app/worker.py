@@ -5,7 +5,7 @@ import gc
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from arq.connections import RedisSettings
 from sqlalchemy import select
@@ -77,7 +77,8 @@ async def process_ingestion_job(
         job.attempt_count += 1
         job.started_at = datetime.now(timezone.utc)
         version.status = "processing"
-        await _set_job_status(session, job, "parsing")
+        retry_note = f"Retry attempt {job.attempt_count}/2" if job.attempt_count > 1 else None
+        await _set_job_status(session, job, "parsing", error_message=retry_note)
 
         try:
             raw_bytes = await storage.download_bytes(version.storage_key)
@@ -181,7 +182,7 @@ async def process_ingestion_job(
             version.page_count = parse_result.page_count
             version.status = "indexed"
             doc.active_version_id = version.id
-            await _set_job_status(session, job, "indexed")
+            await _set_job_status(session, job, "indexed", error_message=None)
 
             cache: RedisCacheService = ctx.get("cache_service") or get_cache_service()
             await cache.invalidate_tenant(job.tenant_id)
@@ -194,7 +195,12 @@ async def process_ingestion_job(
             if version:
                 version.status = "failed"
             if job:
-                await _set_job_status(session, job, "failed", error_message=str(exc))
+                await _set_job_status(
+                    session,
+                    job,
+                    "failed",
+                    error_message="Unable to process this file automatically. Please try re-uploading a cleaner copy.",
+                )
             return f"failed: {exc}"
 
 
@@ -233,10 +239,39 @@ async def _handle_health_request(
     writer.close()
 
 
+async def _sweep_orphaned_jobs() -> None:
+    """Mark jobs stuck in non-terminal states >15m as failed so UI never hangs."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+    try:
+        async with async_session_factory() as session:
+            stale_jobs = (
+                await session.scalars(
+                    select(IngestionJob).where(
+                        IngestionJob.status.in_(
+                            ["queued", "parsing", "ocr", "chunking", "embedding"]
+                        ),
+                        IngestionJob.updated_at < cutoff,
+                    )
+                )
+            ).all()
+            for j in stale_jobs:
+                j.status = "failed"
+                j.error_message = "Processing timed out. Please try re-uploading this document."
+                j.completed_at = datetime.now(timezone.utc)
+                ver = await session.get(DocumentVersion, j.document_version_id)
+                if ver and ver.status != "indexed":
+                    ver.status = "failed"
+            if stale_jobs:
+                await session.commit()
+    except Exception:
+        pass
+
+
 async def _on_startup(ctx: dict) -> None:
     port = int(os.getenv("PORT", str(get_settings().port)))
     server = await asyncio.start_server(_handle_health_request, "0.0.0.0", port)
     ctx["health_server"] = server
+    await _sweep_orphaned_jobs()
 
 
 async def _on_shutdown(ctx: dict) -> None:
@@ -254,4 +289,5 @@ class WorkerSettings:
     on_shutdown = _on_shutdown
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_jobs = 1
+    max_tries = 2
     job_timeout = 300
