@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.providers.base import EmbeddingProvider, LLMProvider, RerankProvider
-from app.services.retrieval import RetrievedChunk, hybrid_search
+from app.services.retrieval import RetrievedChunk, hybrid_search, hybrid_search_multi
 
 _CHUNK_LABEL_PATTERN = re.compile(r"\[chunk_\d+\]")
 _NUMBER_PATTERN = re.compile(r"\b\d+(?:[.,]\d+)?%?")
@@ -32,7 +32,10 @@ async def generate_query_expansions(
     """Generate 2 alternative search queries for low-confidence retrieval retry."""
     prompt = (
         "Generate exactly 2 alternative search queries (one per line, no numbering or bullets) "
-        "to find the answer to this question using different keywords or phrasing:\n\n"
+        "to find the answer to this question using different keywords or phrasing. "
+        "If the question mentions a fiscal year (e.g., FY2023 or fiscal 2023), include a query "
+        "with the adjacent fiscal-year label and period-end date phrasing (e.g., 'fiscal 2022 "
+        "ended January 2023'):\n\n"
         f"Question: {query}"
     )
     try:
@@ -57,11 +60,12 @@ async def retrieve_with_confidence_gate(
     llm: LLMProvider,
     reranker: RerankProvider | None = None,
     confidence_threshold: float = 0.25,
+    expansion_threshold: float = 0.55,
     fast_model: str | None = None,
     document_ids: list[uuid.UUID] | None = None,
     top_k: int = 8,
 ) -> ConfidenceGateResult:
-    """Run hybrid search + rerank, retrying once with 2 query expansions if top_score < threshold."""
+    """Run hybrid search + rerank, retrying once with 2 batched query expansions if top_score < expansion_threshold."""
     q_vecs = await embedder.embed_texts([query], task="retrieval.query")
     chunks = await hybrid_search(
         session,
@@ -75,26 +79,26 @@ async def retrieve_with_confidence_gate(
 
     top_score = chunks[0].rerank_score if chunks else None
     if not chunks or (
-        reranker is not None and top_score is not None and top_score < confidence_threshold
+        reranker is not None and top_score is not None and top_score < expansion_threshold
     ):
         expansions = await generate_query_expansions(query, llm, fast_model=fast_model)
         if expansions:
             fused_by_id: dict[str, RetrievedChunk] = {c.chunk_id: c for c in chunks}
             exp_vecs = await embedder.embed_texts(expansions, task="retrieval.query")
-            for exp_q, exp_vec in zip(expansions, exp_vecs):
-                alt_chunks = await hybrid_search(
-                    session,
-                    tenant_id=tenant_id,
-                    query=exp_q,
-                    query_embedding=exp_vec,
-                    reranker=reranker,
-                    document_ids=document_ids,
-                    top_k=top_k,
-                )
-                for c in alt_chunks:
-                    existing = fused_by_id.get(c.chunk_id)
-                    if existing is None or (c.rerank_score or 0.0) > (existing.rerank_score or 0.0):
-                        fused_by_id[c.chunk_id] = c
+            alt_chunks = await hybrid_search_multi(
+                session,
+                tenant_id=tenant_id,
+                queries=expansions,
+                query_embeddings=exp_vecs,
+                rerank_query=query,
+                reranker=reranker,
+                document_ids=document_ids,
+                top_k=top_k,
+            )
+            for c in alt_chunks:
+                existing = fused_by_id.get(c.chunk_id)
+                if existing is None or (c.rerank_score or 0.0) > (existing.rerank_score or 0.0):
+                    fused_by_id[c.chunk_id] = c
 
             chunks = sorted(
                 fused_by_id.values(),
@@ -115,11 +119,16 @@ async def retrieve_with_confidence_gate(
                 retried=True,
             )
 
+        low_conf = not chunks or (
+            reranker is not None
+            and top_score is not None
+            and top_score < confidence_threshold
+        )
         return ConfidenceGateResult(
             chunks=chunks,
-            low_confidence=True,
+            low_confidence=low_conf,
             top_score=top_score,
-            retried=True,
+            retried=False,
         )
 
     return ConfidenceGateResult(

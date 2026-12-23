@@ -228,7 +228,8 @@ export default function DocumentManager() {
               </div>
               {job.status === "failed" && (
                 <p className="text-[11px] text-amber-700">
-                  Unable to process this file automatically. Please try re-uploading a cleaner or smaller copy.
+                  {job.error_message ||
+                    "Unable to process this file automatically. Please try re-uploading a cleaner or smaller copy."}
                 </p>
               )}
             </div>
