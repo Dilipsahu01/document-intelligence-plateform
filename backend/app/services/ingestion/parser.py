@@ -16,7 +16,38 @@ import pytesseract
 
 from app.services.providers.base import LLMProvider
 
-_LOW_MEMORY_RSS_LIMIT_MB = 380
+_DEFAULT_LOW_MEMORY_LIMIT_MB = 512.0
+_MEMORY_RESERVE_RATIO = 0.20  # Reserve 20% headroom before container OOM
+
+
+def _get_container_memory_limit_mb() -> float:
+    """Detect container cgroup memory limit (v2/v1) or host MemTotal in MB."""
+    for cg_path in (
+        Path("/sys/fs/cgroup/memory.max"),
+        Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+    ):
+        try:
+            if cg_path.exists():
+                raw = cg_path.read_text().strip()
+                if raw and raw != "max":
+                    limit_bytes = int(raw)
+                    # Ignore cgroup v1 'no limit' sentinel values (> 1 TB)
+                    if 0 < limit_bytes < 1024**4:
+                        return limit_bytes / (1024.0 * 1024.0)
+        except Exception:
+            pass
+
+    try:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.exists():
+            for line in meminfo.read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return kb / 1024.0
+    except Exception:
+        pass
+
+    return _DEFAULT_LOW_MEMORY_LIMIT_MB
 
 
 def _get_process_rss_mb() -> float:
@@ -33,15 +64,18 @@ def _get_process_rss_mb() -> float:
     return 0.0
 
 
-def _enforce_memory_budget(limit_mb: int = _LOW_MEMORY_RSS_LIMIT_MB) -> None:
-    """Abort document parsing gracefully before Linux OOM-killer terminates the container."""
+def _enforce_memory_budget(reserve_ratio: float = _MEMORY_RESERVE_RATIO) -> None:
+    """Abort parsing gracefully once RSS reaches (1 - reserve_ratio) of container memory."""
+    total_mb = _get_container_memory_limit_mb()
+    limit_mb = total_mb * (1.0 - reserve_ratio)
     rss = _get_process_rss_mb()
     if rss >= limit_mb:
         gc.collect()
         rss = _get_process_rss_mb()
         if rss >= limit_mb:
             raise MemoryError(
-                f"Worker RSS ({rss:.0f} MB) reached safe {limit_mb} MB budget; aborting before OOM."
+                f"Worker RSS ({rss:.0f} MB) reached {100 * (1.0 - reserve_ratio):.0f}% "
+                f"of {total_mb:.0f} MB container budget; aborting before OOM."
             )
 
 
