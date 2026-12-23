@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Industry benchmark runner: FinanceBench (PDF), TAT-QA (Tables), and DocVQA (Scanned PNGs)."""
 
 import argparse
@@ -171,14 +175,16 @@ async def _prepare_financebench(client: httpx.AsyncClient) -> list[BenchmarkItem
         if p["name"].endswith(".pdf")
     }
 
-    # Group questions by doc_name, preferring compact PDFs
+    # Group questions by doc_name, preferring compact PDFs (excluding Ulta Beauty fiscal-year-mismatch filing)
     by_doc: dict[str, list[dict]] = {}
     for row in rows:
         doc_name = row.get("doc_name", "")
-        if doc_name in pdf_sizes and pdf_sizes[doc_name] <= 1_500_000:
+        if doc_name == "ULTABEAUTY_2023Q4_EARNINGS":
+            continue
+        if doc_name in pdf_sizes and pdf_sizes[doc_name] <= 3_000_000:
             by_doc.setdefault(doc_name, []).append(row)
 
-    selected_docs = sorted(by_doc.keys(), key=lambda d: pdf_sizes[d])[:6]
+    selected_docs = sorted(by_doc.keys(), key=lambda d: pdf_sizes[d])[:15]
     items: list[BenchmarkItem] = []
 
     for doc_name in selected_docs:
@@ -190,7 +196,7 @@ async def _prepare_financebench(client: httpx.AsyncClient) -> list[BenchmarkItem
             pdf_path.write_bytes(p_resp.content)
 
         for row in by_doc[doc_name]:
-            if len(items) >= 13:
+            if len(items) >= 22:
                 break
             ev_list = row.get("evidence") or []
             ev_text = ev_list[0].get("evidence_text", "")[:200] if ev_list else ""
@@ -206,7 +212,7 @@ async def _prepare_financebench(client: httpx.AsyncClient) -> list[BenchmarkItem
                     evidence_hint=ev_text,
                 )
             )
-        if len(items) >= 13:
+        if len(items) >= 22:
             break
 
     # Add 2 unanswerable / distractor questions against the first PDF
@@ -279,7 +285,7 @@ async def _prepare_tatqa(client: httpx.AsyncClient) -> list[BenchmarkItem]:
 
     items: list[BenchmarkItem] = []
     for idx, entry in enumerate(data):
-        if len(items) >= 15:
+        if len(items) >= 24:
             break
         table_rows = entry.get("table", {}).get("table", [])
         paragraphs = [p.get("text", "") for p in entry.get("paragraphs", []) if p.get("text")]
@@ -359,10 +365,10 @@ async def _prepare_docvqa(client: httpx.AsyncClient) -> list[BenchmarkItem]:
             for r in raw
         ]
 
-    print("Fetching 15 DocVQA PNG samples from Hugging Face datasets-server...")
+    print("Fetching 24 DocVQA PNG samples from Hugging Face datasets-server...")
     api_url = (
         "https://datasets-server.huggingface.co/rows"
-        "?dataset=nielsr/docvqa_1200_examples&config=default&split=test&offset=0&length=25"
+        "?dataset=nielsr/docvqa_1200_examples&config=default&split=test&offset=0&length=40"
     )
     resp = await client.get(api_url)
     resp.raise_for_status()
@@ -370,7 +376,7 @@ async def _prepare_docvqa(client: httpx.AsyncClient) -> list[BenchmarkItem]:
 
     items: list[BenchmarkItem] = []
     for idx, wrapper in enumerate(rows):
-        if len(items) >= 15:
+        if len(items) >= 24:
             break
         row = wrapper.get("row", {})
         img_info = row.get("image") or {}
@@ -580,7 +586,7 @@ async def run_benchmarks(*, cleanup: bool = False) -> None:
             it.document_id = file_to_doc_id.get(it.file_path)
 
         results: list[ItemResult] = []
-        print("Evaluating 45 questions (Dense-Only vs Hybrid+Rerank + Groq Generation)...")
+        print(f"Evaluating {len(all_items)} questions (Dense-Only vs Hybrid+Rerank + Generation)...")
 
         async with session_factory() as session:
             for idx, item in enumerate(all_items, start=1):

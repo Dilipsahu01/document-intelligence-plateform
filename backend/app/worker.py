@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """ARQ background worker for tiered document parsing, OCR, chunking, and embedding."""
 
 import asyncio
@@ -195,11 +199,16 @@ async def process_ingestion_job(
             if version:
                 version.status = "failed"
             if job:
+                err_msg = (
+                    "Large File : Please upload a smaller PDF or upgrade plan for high usage."
+                    if isinstance(exc, MemoryError)
+                    else "Unable to process this file automatically. Please try re-uploading a cleaner copy."
+                )
                 await _set_job_status(
                     session,
                     job,
                     "failed",
-                    error_message="Unable to process this file automatically. Please try re-uploading a cleaner copy.",
+                    error_message=err_msg,
                 )
             return f"failed: {exc}"
 

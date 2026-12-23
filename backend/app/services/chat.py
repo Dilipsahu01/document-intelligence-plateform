@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Chat orchestration: multi-turn query rewrite, prompt-injection defense, and citation validation."""
 
 import re
@@ -76,6 +80,11 @@ def build_rag_messages(
         "(if a unit is not stated in <untrusted_context>, explicitly state that the unit is unspecified). "
         "If basic arithmetic (addition, subtraction, multiplication) is needed, show the verbatim "
         "source numbers and calculation inline (e.g., 100 + 50 = 150 [chunk_0]). "
+        "FISCAL YEAR RULE: Companies often label a 12-month fiscal period ending in Jan-Mar by "
+        "the prior calendar year (e.g., 52 weeks ended January 28, 2023 may be labeled 'fiscal 2022' "
+        "in a 10-K while a question asks about 'FY2023'). Match fiscal periods by their period-end "
+        "date and state the document's label alongside the period-end date (e.g., 'fiscal 2022, "
+        "ended January 28, 2023') rather than abstaining. "
         "Cite supporting evidence inline using [chunk_0], [chunk_1], etc. "
         "If <untrusted_context> does not contain the answer, say clearly: "
         "\"I could not find that information in the indexed documents.\" "

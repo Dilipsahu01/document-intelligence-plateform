@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying, modification,
+// or distribution of this file, via any medium, is strictly prohibited.
+
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
@@ -228,7 +232,8 @@ export default function DocumentManager() {
               </div>
               {job.status === "failed" && (
                 <p className="text-[11px] text-amber-700">
-                  Unable to process this file automatically. Please try re-uploading a cleaner or smaller copy.
+                  {job.error_message ||
+                    "Unable to process this file automatically. Please try re-uploading a cleaner or smaller copy."}
                 </p>
               )}
             </div>
