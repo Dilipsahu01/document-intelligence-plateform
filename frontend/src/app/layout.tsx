@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { getSiteUrl } from "@/lib/site";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -12,10 +13,63 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const siteUrl = getSiteUrl();
+const siteTitle = "Document Intelligence | Cloud-Native RAG Platform";
+const siteDescription =
+  "Upload PDF, DOCX, TXT, or scanned images and ask grounded questions with hybrid search, reranking, and verified page citations.";
+
 export const metadata: Metadata = {
-  title: "Document Intelligence | Cloud-Native RAG Platform",
-  description:
-    "Upload PDF, DOCX, TXT, or scanned images and ask grounded questions with hybrid search, reranking, and verified page citations.",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: siteTitle,
+    template: "%s | Document Intelligence",
+  },
+  description: siteDescription,
+  keywords: [
+    "Document Intelligence",
+    "Hybrid RAG",
+    "PDF Q&A",
+    "OCR",
+    "AI Document Search",
+    "Reranking",
+    "Verified Citations",
+  ],
+  authors: [{ name: "Dilip Sahu", url: "https://dilipsahu01.github.io/" }],
+  creator: "Dilip Sahu",
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    url: "/",
+    siteName: "Document Intelligence",
+    title: siteTitle,
+    description: siteDescription,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: siteTitle,
+    description: siteDescription,
+  },
+  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+    ? {
+        verification: {
+          google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION,
+        },
+      }
+    : {}),
 };
 
 export default function RootLayout({
