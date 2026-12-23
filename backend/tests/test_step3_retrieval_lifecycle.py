@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Step 3 verification: hybrid search (pgvector+tsvector), reranker, cache invalidation, and deletion saga."""
 
 import uuid

@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Step 2 verification: upload validation, MinIO storage, ARQ enqueue, parsing, and worker."""
 
 import io

@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Initial schema: tenants, documents, versions, chunks (pgvector+tsvector), jobs, chat.
 
 Revision ID: 0001_initial_schema

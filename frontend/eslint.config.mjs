@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying, modification,
+// or distribution of this file, via any medium, is strictly prohibited.
+
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";

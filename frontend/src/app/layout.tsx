@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying, modification,
+// or distribution of this file, via any medium, is strictly prohibited.
+
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { getSiteUrl } from "@/lib/site";

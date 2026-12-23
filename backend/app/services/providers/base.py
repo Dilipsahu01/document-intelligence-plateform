@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Abstract provider interfaces for LLM, Embeddings, and Reranking."""
 
 from abc import ABC, abstractmethod
