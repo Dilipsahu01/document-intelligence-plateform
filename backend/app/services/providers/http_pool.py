@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Dilip Sahu. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying, modification,
+# or distribution of this file, via any medium, is strictly prohibited.
+
 """Shared event-loop-scoped httpx.AsyncClient pool for TCP/TLS connection reuse."""
 
 import asyncio
