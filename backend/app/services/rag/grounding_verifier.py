@@ -11,6 +11,21 @@ _NUMBER_PCT_PATTERN = re.compile(r"\b\d+(?:[.,]\d+)?%?")
 _DATE_PATTERN = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|Q[1-4]|FY\d{4})\b")
 _CODE_PATTERN = re.compile(r"\b[A-Z]{2,}-\d+(?:-[A-Z0-9]+)?\b")
 
+_NUMBER_WORDS: dict[str, tuple[str, ...]] = {
+    "1": ("one", "first"),
+    "2": ("two", "second"),
+    "3": ("three", "third"),
+    "4": ("four", "fourth"),
+    "5": ("five", "fifth"),
+    "6": ("six", "sixth"),
+    "7": ("seven", "seventh"),
+    "8": ("eight", "eighth"),
+    "9": ("nine", "ninth"),
+    "10": ("ten", "tenth"),
+    "11": ("eleven", "eleventh"),
+    "12": ("twelve", "twelfth"),
+}
+
 
 @dataclass(slots=True)
 class GroundingVerificationResult:
@@ -53,13 +68,19 @@ def verify_answer_grounding(
 
     combined_context = " ".join(c.content for c in cited_chunks)
     normalized_context = combined_context.replace(",", "")
+    lower_context = combined_context.lower()
 
     ungrounded: list[str] = []
     verified_count = 0
 
     for tok in extracted:
         norm_tok = tok.replace(",", "")
-        if tok in combined_context or norm_tok in normalized_context:
+        word_forms = _NUMBER_WORDS.get(tok, ())
+        if (
+            tok in combined_context
+            or norm_tok in normalized_context
+            or any(re.search(rf"\b{w}\b", lower_context) for w in word_forms)
+        ):
             verified_count += 1
         else:
             ungrounded.append(tok)
