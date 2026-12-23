@@ -396,19 +396,19 @@ export default function ChatSection() {
   };
 
   return (
-    <div className="flex flex-col h-[620px] bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm">
-      <div className="px-6 py-3 bg-zinc-50 border-b border-zinc-200 flex justify-between items-center gap-3">
+    <div className="flex flex-col h-[72dvh] min-h-[420px] max-h-[620px] lg:h-[75dvh] lg:max-h-[620px] bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm">
+      <div className="px-4 sm:px-6 py-3 bg-zinc-50 border-b border-zinc-200 flex flex-wrap justify-between items-center gap-2.5 sm:gap-3">
         <span className="text-xs font-bold text-zinc-500 uppercase tracking-wider">
           Grounded RAG Chat {stage ? `· ${stage}...` : ""}
         </span>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
           {providers.length > 0 && (
             <select
               aria-label="LLM Provider"
               value={selectedProvider}
               onChange={(e) => setSelectedProvider(e.target.value)}
               disabled={isStreaming}
-              className="text-xs bg-white border border-zinc-300 rounded-lg px-2.5 py-1 text-zinc-700 outline-none focus:ring-2 focus:ring-blue-500"
+              className="max-w-full min-w-0 truncate text-xs bg-white border border-zinc-300 rounded-lg px-2.5 py-1 text-zinc-700 outline-none focus:ring-2 focus:ring-blue-500"
             >
               {providers.map((p) => (
                 <option key={p.id} value={p.id} disabled={!p.configured}>
@@ -434,7 +434,7 @@ export default function ChatSection() {
               History
             </button>
             {showHistory && (
-              <div className="absolute right-0 mt-1.5 w-80 max-h-72 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-lg z-30 p-1.5 space-y-1">
+              <div className="absolute right-0 mt-1.5 w-[min(20rem,calc(100vw-2.5rem))] max-h-[45dvh] sm:max-h-72 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-lg z-30 p-1.5 space-y-1">
                 {loadingHistory && conversations.length === 0 ? (
                   <p className="text-xs text-zinc-400 px-3 py-2">
                     Loading history...
@@ -511,10 +511,10 @@ export default function ChatSection() {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-6 space-y-5 bg-zinc-50/50">
+      <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-5 bg-zinc-50/50">
         {messages.length === 0 ? (
-          <div className="text-center text-zinc-400 mt-20">
-            <h3 className="text-lg font-bold text-zinc-800 mb-1">
+          <div className="text-center text-zinc-400 mt-12 sm:mt-20 px-2">
+            <h3 className="text-base sm:text-lg font-bold text-zinc-800 mb-1">
               Ask questions across your uploaded documents
             </h3>
             <p className="text-xs">
@@ -528,7 +528,7 @@ export default function ChatSection() {
               className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[85%] rounded-2xl px-5 py-3 ${
+                className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 sm:px-5 py-2.5 sm:py-3 break-words ${
                   msg.role === "user"
                     ? "bg-blue-600 text-white"
                     : "bg-white border border-zinc-200 text-zinc-800 shadow-sm"
@@ -664,7 +664,7 @@ export default function ChatSection() {
       </div>
 
       {selectedCitation && (
-        <div className="px-6 py-4 bg-amber-50 border-t border-amber-200 text-xs text-zinc-800 space-y-1.5">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 max-h-[30dvh] overflow-y-auto bg-amber-50 border-t border-amber-200 text-xs text-zinc-800 space-y-1.5">
           <div className="flex justify-between items-center gap-4">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-bold text-amber-900">
@@ -704,9 +704,9 @@ export default function ChatSection() {
           e.preventDefault();
           handleSend(input);
         }}
-        className="p-4 bg-white border-t border-zinc-200 space-y-2.5"
+        className="p-3 sm:p-4 bg-white border-t border-zinc-200 space-y-2.5"
       >
-        <div className="flex items-center justify-between text-xs text-zinc-500">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-zinc-500">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -730,13 +730,13 @@ export default function ChatSection() {
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask about your documents..."
             disabled={isStreaming}
-            className="flex-1 py-2.5 px-4 rounded-xl border border-zinc-300 focus:ring-2 focus:ring-blue-500 outline-none text-sm text-zinc-900"
+            className="flex-1 min-w-0 py-2.5 px-3.5 sm:px-4 rounded-xl border border-zinc-300 focus:ring-2 focus:ring-blue-500 outline-none text-base sm:text-sm text-zinc-900"
           />
           {isStreaming ? (
             <button
               type="button"
               onClick={handleStop}
-              className="px-4 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700"
+              className="px-4 py-2.5 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700 shrink-0"
             >
               Stop
             </button>
@@ -744,7 +744,7 @@ export default function ChatSection() {
             <button
               type="submit"
               disabled={!input.trim()}
-              className="px-5 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold disabled:bg-zinc-300"
+              className="px-4 sm:px-5 py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold disabled:bg-zinc-300 shrink-0"
             >
               Send
             </button>

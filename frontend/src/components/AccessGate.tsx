@@ -64,7 +64,7 @@ export default function AccessGate({
 
   if (checking) {
     return (
-      <div className="max-w-md mx-auto mt-16 p-6 bg-white border border-zinc-200 rounded-2xl shadow-sm text-center text-sm text-zinc-500">
+      <div className="w-[92%] sm:w-full max-w-md mx-auto mt-10 sm:mt-16 p-5 sm:p-6 bg-white border border-zinc-200 rounded-2xl shadow-sm text-center text-sm text-zinc-500">
         Connecting to Document Intelligence backend...
       </div>
     );
@@ -72,7 +72,7 @@ export default function AccessGate({
 
   if (requiresCode && !authorized) {
     return (
-      <div className="max-w-md mx-auto mt-12 p-8 bg-white border border-zinc-200 rounded-2xl shadow-sm">
+      <div className="w-[92%] sm:w-full max-w-md mx-auto mt-8 sm:mt-12 p-5 sm:p-8 bg-white border border-zinc-200 rounded-2xl shadow-sm">
         <h2 className="text-lg font-bold text-zinc-900">Access Code Required</h2>
         <p className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
           Enter the invite code from Dilip Sahu&apos;s Resume or LinkedIn post (or open the shared invite link directly) to upload documents and chat.
@@ -83,7 +83,7 @@ export default function AccessGate({
             value={codeInput}
             onChange={(e) => setCodeInput(e.target.value)}
             placeholder="Enter access code..."
-            className="w-full px-3.5 py-2 text-sm border border-zinc-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-zinc-900"
+            className="w-full px-3.5 py-2 text-base sm:text-sm border border-zinc-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-zinc-900"
           />
           {errorMsg && <p className="text-xs text-red-600">{errorMsg}</p>}
           <button
