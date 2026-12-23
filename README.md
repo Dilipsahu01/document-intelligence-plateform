@@ -49,14 +49,14 @@ Every push and pull request is governed by automated checks before production de
 
 ### 42-Question Stratified Industry Evaluation
 
-Evaluated against the live cloud stack across **FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables + prose), and **DocVQA** (scanned PNGs):
+Evaluated (evidence-level Recall@5 & MRR) against the live cloud stack across **FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables + prose), and **DocVQA** (scanned PNGs):
 
 | Benchmark | N | Dense R@5 | Dense MRR | Hybrid+Rerank R@5 | Hybrid+Rerank MRR | Numeric/Span Match | LLM-Judge Correct | Grounding Pass Rate | p50 Latency | p95 Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **FinanceBench** | 12 | `1.000` | `1.000` | `1.000` | **`1.000`** | `41.7%` | `41.7%` | `75.0%` | `3602 ms` | `5153 ms` |
-| **TAT-QA** | 15 | `1.000` | `1.000` | `1.000` | `0.950` | **`73.3%`** | **`73.3%`** | `66.7%` | `4468 ms` | `6860 ms` |
-| **DocVQA** | 15 | `0.800` | `0.756` | `0.800` | **`0.800`** | `46.7%` | `46.7%` | **`100.0%`** | `5041 ms` | `10409 ms` |
-| **Overall** | 42 | `0.929` | `0.913` | `0.929` | **`0.911`** | **`54.8%`** | **`54.8%`** | **`81.0%`** | **`4217 ms`** | **`6782 ms`** |
+| **FinanceBench** | 12 | `1.000` | `0.817` | `0.900` | `0.703` | `41.7%` | `66.7%` | `75.0%` | `5099 ms` | `14685 ms` |
+| **TAT-QA** | 15 | `0.933` | `0.933` | `0.933` | `0.850` | **`73.3%`** | **`86.7%`** | **`86.7%`** | `5168 ms` | `24395 ms` |
+| **DocVQA** | 15 | `0.733` | `0.733` | **`0.867`** | **`0.867`** | `60.0%` | `66.7%` | **`86.7%`** | `5246 ms` | `11167 ms` |
+| **Overall** | 42 | `0.875` | `0.829` | **`0.900`** | `0.820` | **`59.5%`** | **`73.8%`** | **`83.3%`** | `5164 ms` | `14674 ms` |
 
 ### Mixed-Workload Load Test (`loadtest/locustfile.py`)
 
