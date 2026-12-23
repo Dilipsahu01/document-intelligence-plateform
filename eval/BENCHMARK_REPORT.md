@@ -2,33 +2,35 @@
 
 ## Methodology
 
-A **42-question stratified evaluation** was executed across three industry benchmarks—**FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables and narrative prose), and **DocVQA** (scanned document PNG images processed via Tesseract 5 OCR with Gemini Vision fallback)—against the live cloud stack (Supabase PostgreSQL `pgvector` + `tsvector`, Upstash Redis, Jina Embeddings v3, Jina Reranker v2, and Gemini 2.5 Flash).
+A **63-question stratified evaluation** was executed across three industry benchmarks—**FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables and narrative prose), and **DocVQA** (scanned document PNG images processed via Tesseract 5 OCR with Gemini Vision fallback)—against the live cloud stack (Supabase PostgreSQL `pgvector` + `tsvector`, Upstash Redis, Jina Embeddings v3, Jina Reranker v2, and Gemini 2.5 Flash).
 
 ## Summary Metrics
 
 | Benchmark | N | Dense R@5 | Dense MRR | Hybrid+Rerank R@5 | Hybrid+Rerank MRR | Numeric/Span Match | LLM-Judge Correct | Grounding Pass Rate | p50 Latency | p90 Latency | p95 Latency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **FinanceBench** | 12 | 1.000 | 0.817 | 0.900 | 0.703 | 41.7% | 66.7% | 75.0% | 5099 ms | 14674 ms | 14685 ms |
-| **TAT-QA** | 15 | 0.933 | 0.933 | 0.933 | 0.850 | 73.3% | 86.7% | 86.7% | 5168 ms | 8520 ms | 24395 ms |
-| **DocVQA** | 15 | 0.733 | 0.733 | 0.867 | 0.867 | 60.0% | 66.7% | 86.7% | 5246 ms | 9650 ms | 11167 ms |
-| **Overall** | 42 | 0.875 | 0.829 | 0.900 | 0.820 | 59.5% | 73.8% | 83.3% | 5164 ms | 9650 ms | 14674 ms |
+| **FinanceBench** | 15 | 0.800 | 0.617 | 0.867 | 0.669 | 26.7% | 60.0% | 66.7% | 4017 ms | 11005 ms | 11611 ms |
+| **TAT-QA** | 24 | 0.833 | 0.800 | 0.833 | 0.733 | 58.3% | 79.2% | 75.0% | 3319 ms | 7779 ms | 10071 ms |
+| **DocVQA** | 24 | 0.750 | 0.681 | 0.792 | 0.771 | 62.5% | 62.5% | 83.3% | 4781 ms | 9200 ms | 11697 ms |
+| **Overall** | 63 | 0.794 | 0.711 | 0.825 | 0.732 | 52.4% | 68.3% | 76.2% | 4017 ms | 9200 ms | 11611 ms |
 
 ## Top 3 Failure Cases & Root-Cause Diagnosis
 
-### 1. [FinanceBench] `financebench_id_00603`
-- **Question:** What drove the increase in Ulta Beauty's merchandise inventories balance at end of FY2023?
-- **Expected:** Increase in Merchandise inventories balance was driven by the opening of 47 new stores. The answer here assumes FY2023 refers to the 12 months ended on January 28, 2023 (although the company refers to this period as its fiscal 2022.
-- **Predicted:** I could not find that information in the indexed documents.
+### 1. [FinanceBench] `financebench_id_00822`
+- **Question:** Were there any board member nominees who had substantially more votes against joining than the other nominees?
+- **Expected:** Yes, his name is Richard A. Johnson
+- **Predicted:** I could not find high-confidence evidence in the indexed documents.
+- **Diagnosis:** Low-confidence abstention (rerank score below threshold)
+
+### 2. [FinanceBench] `financebench_id_01930`
+- **Question:** How much was the Real change in Sales for AMCOR in FY 2023 vs FY 2022, if we exclude the impact of FX movement, passthrough costs and one-off items?
+- **Expected:** The Real Growth was flat in FY 2023 vs FY 2022.
+- **Predicted:** To find the real change in net sales for Amcor excluding the pass-through of raw material costs, currency impacts, and acquisitions, disposed, and ceased operations (one-off items), we look at the period results provided in the documents:
+
+For the six months ended December 31, 2022 (compared to the 
 - **Diagnosis:** Table/span extraction mismatch or phrasing difference
 
-### 2. [FinanceBench] `financebench_id_00605`
-- **Question:** What percent of Ulta Beauty's total spend on stock repurchases for FY 2023 occurred in Q4 of FY2023?
-- **Expected:** 36%. The answer here assumes FY2023 refers to the 12 months ended on January 28, 2023 (although the company refers to this period as its fiscal 2022.
-- **Predicted:** I could not find that information in the indexed documents.
-- **Diagnosis:** Table/span extraction mismatch or phrasing difference
-
-### 3. [FinanceBench] `financebench_id_00606`
-- **Question:** Did Ulta Beauty's wages expense as a percent of net sales increase or decrease in FY2023?
-- **Expected:** Wages expense as a percent of net sales increased in FY2023. The answer here assumes FY2023 refers to the 12 months ended on January 28, 2023 (although the company refers to this period as its fiscal 2022.
-- **Predicted:** I could not find that information in the indexed documents.
-- **Diagnosis:** Table/span extraction mismatch or phrasing difference
+### 3. [FinanceBench] `financebench_id_01902`
+- **Question:** Which Best Buy product category performed the best (by top line) in the domestic (USA) Market during Q2 of FY2024?
+- **Expected:** The entertainment segment experienced the highest growth of 9% during Q2 FY2024, primarily from gaming division.
+- **Predicted:** Based on the Domestic revenue by product category for the three months ended July 29, 2023 (during fiscal 2024), the top-performing product category by top line was **Computing and Mobile Phones**, with revenue of $3,674 million [chunk_0].
+- **Diagnosis:** Generation / grounding mismatch

@@ -4,12 +4,41 @@ import gc
 import io
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 import pymupdf
 from docx import Document as DocxDocument
 from PIL import Image, ImageFilter, ImageOps
 import pytesseract
 
 from app.services.providers.base import LLMProvider
+
+_LOW_MEMORY_RSS_LIMIT_MB = 380
+
+
+def _get_process_rss_mb() -> float:
+    """Return current process resident memory in MB on Linux, or 0.0 if unavailable."""
+    try:
+        status_path = Path("/proc/self/status")
+        if status_path.exists():
+            for line in status_path.read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    return kb / 1024.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def _enforce_memory_budget(limit_mb: int = _LOW_MEMORY_RSS_LIMIT_MB) -> None:
+    """Abort document parsing gracefully before Linux OOM-killer terminates the container."""
+    rss = _get_process_rss_mb()
+    if rss >= limit_mb:
+        gc.collect()
+        rss = _get_process_rss_mb()
+        if rss >= limit_mb:
+            raise MemoryError(
+                f"Worker RSS ({rss:.0f} MB) reached safe {limit_mb} MB budget; aborting before OOM."
+            )
 
 
 @dataclass(slots=True)
@@ -183,6 +212,21 @@ async def _extract_image_region_block(
     low_memory_mode: bool = False,
 ) -> ParsedBlock | None:
     """Run Tesseract OCR on an image region, falling back to cloud Vision when sparse or noisy."""
+    if low_memory_mode and enable_vision_fallback and has_llm_key and llm_provider is not None:
+        vision_text = await llm_provider.extract_image_text(
+            img_bytes, mime_type=mime_type, prompt=_VISION_OCR_PROMPT
+        )
+        if vision_text.strip():
+            return ParsedBlock(
+                text=vision_text.strip(),
+                block_type="ocr",
+                page_number=page_number,
+                bbox=bbox,
+                confidence=0.9,
+                used_ocr=True,
+                low_confidence_scan=False,
+            )
+
     ocr_text, ocr_conf = _ocr_image_bytes(img_bytes, low_memory_mode=low_memory_mode)
     has_enough_chars = len(ocr_text.strip()) >= min_ocr_chars
     noisy_or_low_conf = _is_noisy_text(ocr_text, ocr_conf)
@@ -251,6 +295,8 @@ async def _parse_pdf(
     try:
         page_count = len(doc)
         for page_idx in range(page_count):
+            if low_memory_mode:
+                _enforce_memory_budget()
             page = doc[page_idx]
             page_num = page_idx + 1
             rect = page.rect
