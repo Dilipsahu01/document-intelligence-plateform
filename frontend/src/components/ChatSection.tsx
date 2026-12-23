@@ -571,16 +571,13 @@ export default function ChatSection() {
                   <div className="mt-2.5 pt-2 border-t border-zinc-100 flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2 flex-wrap">
                       {msg.answer_source === "document_grounded" &&
-                        msg.grounding_verified === true &&
-                        (msg.confidence_pct == null || msg.confidence_pct >= 80) && (
+                        msg.grounding_verified === true && (
                           <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
                             Verified
-                            {msg.confidence_pct != null ? ` · ${msg.confidence_pct}%` : ""}
                           </span>
                         )}
                       {msg.answer_source === "document_grounded" &&
-                        (msg.grounding_verified === false ||
-                          (msg.confidence_pct != null && msg.confidence_pct < 80)) && (
+                        msg.grounding_verified === false && (
                           <span
                             className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium"
                             title={
@@ -590,7 +587,6 @@ export default function ChatSection() {
                             }
                           >
                             Verify Source
-                            {msg.confidence_pct != null ? ` · ${msg.confidence_pct}%` : ""}
                           </span>
                         )}
                       {msg.answer_source === "general_knowledge" && (

@@ -389,9 +389,9 @@ async def stream_chat(
             confidence_level: str = "high"
             if top_rerank_score is not None:
                 confidence_pct = round(min(max(top_rerank_score, 0.0), 1.0) * 100)
-                if not grounding_verified or confidence_pct < 50:
+                if not grounding_verified:
                     confidence_level = "low"
-                elif confidence_pct < 80:
+                elif confidence_pct < 35:
                     confidence_level = "medium"
             elif answer_source == "document_grounded" and not grounding_verified:
                 confidence_level = "low"

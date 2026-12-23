@@ -92,6 +92,23 @@ def test_check_grounding_detects_ungrounded_numbers_and_codes() -> None:
     assert bad_code.grounding_verified is False
     assert "ERR-9999" in bad_code.ungrounded_tokens
 
+    ordinal_cited = [
+        RetrievedChunk(
+            chunk_id="c2",
+            document_id="d2",
+            document_version_id="v2",
+            document_title="Transcript",
+            filename="Transcript.pdf",
+            page_number=1,
+            bbox=None,
+            content="Examination: Fifth Semester, SGPA 9.13.",
+            rrf_score=0.05,
+        )
+    ]
+    ordinal_ok = verify_answer_grounding("Semester 5 SGPA is 9.13 [chunk_0].", ordinal_cited)
+    assert ordinal_ok.grounding_verified is True
+    assert ordinal_ok.ungrounded_tokens == []
+
 
 @pytest.mark.asyncio
 async def test_low_confidence_retry_abstention_grounding_and_feedback_purge() -> None:
