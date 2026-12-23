@@ -3,7 +3,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   getConversationMessages,
-  getLatestConversation,
   listConversations,
   listLLMProviders,
   streamChat,
@@ -16,6 +15,42 @@ import type {
   CitationItem,
   LLMProviderOption,
 } from "@/types/document";
+
+const CONVO_STORAGE_KEY = "docintel_conversation_id";
+const CONVO_COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+
+function saveConversationPref(value: string): void {
+  try {
+    localStorage.setItem(CONVO_STORAGE_KEY, value);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+  document.cookie = `${CONVO_STORAGE_KEY}=${encodeURIComponent(
+    value
+  )}; path=/; max-age=${CONVO_COOKIE_MAX_AGE}; SameSite=Lax`;
+}
+
+function readConversationPref(): string | null {
+  try {
+    const fromStorage = localStorage.getItem(CONVO_STORAGE_KEY);
+    if (fromStorage) return fromStorage;
+  } catch {
+    // Ignore storage errors
+  }
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith(`${CONVO_STORAGE_KEY}=`));
+  return match ? decodeURIComponent(match.split("=").slice(1).join("=")) : null;
+}
+
+function clearConversationPref(): void {
+  try {
+    localStorage.removeItem(CONVO_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  document.cookie = `${CONVO_STORAGE_KEY}=; path=/; max-age=0; SameSite=Lax`;
+}
 
 const FEEDBACK_REASONS = [
   { code: "hallucination", label: "Inaccurate / Hallucinated" },
@@ -236,7 +271,7 @@ export default function ChatSection() {
       setConversationId(targetId);
       setMessages(mapPersistedMessages(rows));
       setSelectedCitation(null);
-      localStorage.setItem("docintel_conversation_id", targetId);
+      saveConversationPref(targetId);
       setShowHistory(false);
     } catch {
       setErrorBanner("Failed to load conversation history.");
@@ -255,41 +290,23 @@ export default function ChatSection() {
         // Fallback options if backend is offline during initial mount
       });
 
-    const loadLatest = () => {
-      getLatestConversation()
-        .then((res) => {
-          if (res.conversation_id && res.messages.length > 0) {
-            setConversationId(res.conversation_id);
-            localStorage.setItem("docintel_conversation_id", res.conversation_id);
-            setMessages(mapPersistedMessages(res.messages));
-          }
-        })
-        .catch(() => {
-          // Ignore if backend is offline
-        });
-    };
-
-    const savedConvoId = localStorage.getItem("docintel_conversation_id");
-    if (savedConvoId === "new") {
+    const savedConvoId = readConversationPref();
+    if (!savedConvoId || savedConvoId === "new") {
       return;
     }
-    if (savedConvoId) {
-      getConversationMessages(savedConvoId)
-        .then((rows) => {
-          if (rows.length > 0) {
-            setConversationId(savedConvoId);
-            setMessages(mapPersistedMessages(rows));
-          } else {
-            loadLatest();
-          }
-        })
-        .catch(() => {
-          localStorage.removeItem("docintel_conversation_id");
-          loadLatest();
-        });
-    } else {
-      loadLatest();
-    }
+
+    getConversationMessages(savedConvoId)
+      .then((rows) => {
+        if (rows.length > 0) {
+          setConversationId(savedConvoId);
+          setMessages(mapPersistedMessages(rows));
+        } else {
+          clearConversationPref();
+        }
+      })
+      .catch(() => {
+        clearConversationPref();
+      });
   }, []);
 
   useEffect(() => {
@@ -351,7 +368,7 @@ export default function ChatSection() {
           },
           onDone: (payload) => {
             setConversationId(payload.conversation_id);
-            localStorage.setItem("docintel_conversation_id", payload.conversation_id);
+            saveConversationPref(payload.conversation_id);
             setHistoryLoaded(false);
             setMessages((prev) => {
               const updated = [...prev];
@@ -495,7 +512,7 @@ export default function ChatSection() {
               setErrorBanner(null);
               setInput("");
               setShowHistory(false);
-              localStorage.setItem("docintel_conversation_id", "new");
+              saveConversationPref("new");
             }}
             disabled={isStreaming}
             className="text-xs px-2.5 py-1 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
