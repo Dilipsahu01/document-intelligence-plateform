@@ -4,11 +4,11 @@ import DocumentManager from "@/components/DocumentManager";
 
 export default function HomePage() {
   return (
-    <main className="min-h-screen bg-zinc-50 pb-16">
-      <header className="bg-white border-b border-zinc-200 mb-10">
-        <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+    <main className="min-h-screen bg-zinc-50 pb-8 sm:pb-16">
+      <header className="bg-white border-b border-zinc-200 mb-6 sm:mb-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8 flex flex-col md:flex-row md:items-center md:justify-between gap-4 sm:gap-6">
           <div>
-            <h1 className="text-4xl font-black text-zinc-900 tracking-tight">
+            <h1 className="text-3xl sm:text-4xl font-black text-zinc-900 tracking-tight">
               Document <span className="text-blue-600">Intelligence</span>
             </h1>
             <p className="text-zinc-500 mt-2 text-sm max-w-2xl">
@@ -89,9 +89,9 @@ export default function HomePage() {
         </div>
       </header>
 
-      <div className="max-w-7xl mx-auto px-6">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6">
         <AccessGate>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
             <section className="lg:col-span-5">
               <DocumentManager />
             </section>

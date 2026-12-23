@@ -166,7 +166,7 @@ export default function DocumentManager() {
           handleFiles(e.dataTransfer.files);
         }}
         onClick={() => fileInputRef.current?.click()}
-        className={`cursor-pointer border-2 border-dashed rounded-2xl p-8 text-center transition-colors ${
+        className={`cursor-pointer border-2 border-dashed rounded-2xl p-5 sm:p-8 text-center transition-colors ${
           isDragging
             ? "border-blue-500 bg-blue-50"
             : "border-zinc-300 bg-zinc-50 hover:border-zinc-400"
@@ -251,23 +251,23 @@ export default function DocumentManager() {
         </div>
 
         {documents.length === 0 ? (
-          <div className="p-8 text-center border border-zinc-200 rounded-2xl bg-white text-sm text-zinc-500">
+          <div className="p-5 sm:p-8 text-center border border-zinc-200 rounded-2xl bg-white text-sm text-zinc-500">
             No documents uploaded yet. Drop a PDF, DOCX, TXT, or PNG above to get started.
           </div>
         ) : (
           documents.map((doc) => (
             <div
               key={doc.id}
-              className="p-4 bg-white border border-zinc-200 rounded-xl space-y-3"
+              className="p-3.5 sm:p-4 bg-white border border-zinc-200 rounded-xl space-y-3"
             >
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
                 <div className="min-w-0">
                   <p className="font-semibold text-sm text-zinc-900 truncate">{doc.title}</p>
                   {doc.filename !== doc.title && (
                     <p className="text-xs text-zinc-400 truncate">{doc.filename}</p>
                   )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                   <span
                     className={`px-2.5 py-0.5 text-[11px] rounded-full font-semibold ${
                       doc.status === "indexed"
