@@ -238,7 +238,7 @@ export default function ChatSection() {
   const [downvoteIdx, setDownvoteIdx] = useState<number | null>(null);
   const [providers, setProviders] = useState<LLMProviderOption[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>("gemini");
-  const [strictDocOnly, setStrictDocOnly] = useState<boolean>(true);
+  const [strictDocOnly, setStrictDocOnly] = useState<boolean>(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean>(false);
   const [historyLoaded, setHistoryLoaded] = useState<boolean>(false);
