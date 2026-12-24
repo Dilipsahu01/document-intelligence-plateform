@@ -53,11 +53,17 @@ services:
       dockerfile: Dockerfile.api
     container_name: docintel-api
     env_file:
-      - .env
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-docintel}:${POSTGRES_PASSWORD:-docintel}@postgres:5432/${POSTGRES_DB:-docintel}
       REDIS_URL: redis://redis:6379/0
       S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      S3_BUCKET_NAME: documents
+      S3_REGION: us-east-1
+      IP_UPLOAD_RATE_LIMIT_PER_HOUR: "1000"
+      IP_CHAT_RATE_LIMIT_PER_MINUTE: "1000"
     ports:
       - "8000:8000"
     depends_on:
@@ -72,13 +78,17 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile.worker
-    container_name: docintel-worker
+    mem_limit: 1g
     env_file:
-      - .env
+      - ./backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-docintel}:${POSTGRES_PASSWORD:-docintel}@postgres:5432/${POSTGRES_DB:-docintel}
       REDIS_URL: redis://redis:6379/0
       S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      S3_BUCKET_NAME: documents
+      S3_REGION: us-east-1
     depends_on:
       postgres:
         condition: service_healthy

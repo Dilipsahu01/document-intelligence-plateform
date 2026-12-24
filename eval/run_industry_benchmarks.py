@@ -504,7 +504,18 @@ async def _ingest_benchmark_files(
             "llm_provider": llm,
             "cache_service": cache,
         }
-        status_str = await process_ingestion_job(ctx, job_id_str)
+        from arq.worker import Retry
+
+        for attempt in range(1, 3):
+            ctx["job_try"] = attempt
+            try:
+                status_str = await process_ingestion_job(ctx, job_id_str)
+                break
+            except Retry as exc:
+                delay = exc.defer_score / 1000.0 if exc.defer_score else 10.0
+                await asyncio.sleep(min(max(delay, 2.0), 30.0))
+        else:
+            status_str = "failed"
         print(f"  Ingested {file_path.name}: {status_str}")
         file_to_doc_id[file_path] = doc_id_str
 
@@ -756,6 +767,7 @@ def _summarize(group: list[ItemResult]) -> dict[str, float]:
 
 
 def _write_report(results: list[ItemResult]) -> None:
+    settings = get_settings()
     lines = [
         "# Industry Benchmark Report",
         "",
@@ -765,8 +777,8 @@ def _write_report(results: list[ItemResult]) -> None:
             f"A **{len(results)}-question stratified evaluation** was executed across three industry "
             "benchmarks—**FinanceBench** (SEC 10-K/10-Q PDFs), **TAT-QA** (hybrid financial tables and "
             "narrative prose), and **DocVQA** (scanned document PNG images processed via Tesseract 5 OCR "
-            "with Gemini Vision fallback)—against the live cloud stack (Supabase PostgreSQL `pgvector` + "
-            "`tsvector`, Upstash Redis, Jina Embeddings v3, Jina Reranker v2, and Gemini 2.5 Flash)."
+            "with Gemini Vision fallback)—against PostgreSQL (`pgvector` + `tsvector`), Redis, "
+            f"`{settings.embedding_model}`, `{settings.rerank_model}`, and `{settings.llm_model}`."
         ),
         "",
         "## Summary Metrics",

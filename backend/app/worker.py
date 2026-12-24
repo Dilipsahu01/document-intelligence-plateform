@@ -11,13 +11,14 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from arq import Retry
 from arq.connections import RedisSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import get_settings
 from app.db.models import Chunk, Document, DocumentVersion, IngestionJob
-from app.db.session import async_session_factory
+from app.db.session import async_session_factory, set_bypass_rls, set_tenant_rls
 from app.services.cache import RedisCacheService, get_cache_service
 from app.services.ingestion.chunker import chunk_blocks
 from app.services.ingestion.parser import parse_document
@@ -48,6 +49,7 @@ async def _set_job_status(
     elif status == "failed":
         job.completed_at = datetime.now(timezone.utc)
     await session.commit()
+    await set_tenant_rls(session, job.tenant_id)
 
 
 async def process_ingestion_job(
@@ -66,9 +68,12 @@ async def process_ingestion_job(
     job_id = uuid.UUID(job_id_str)
 
     async with session_factory() as session:
+        await set_bypass_rls(session, True)
         job = await session.get(IngestionJob, job_id)
         if not job:
             return "job_not_found"
+        await set_bypass_rls(session, False)
+        await set_tenant_rls(session, job.tenant_id)
 
         doc = await session.get(Document, job.document_id)
         version = await session.get(DocumentVersion, job.document_version_id)
@@ -194,6 +199,12 @@ async def process_ingestion_job(
 
         except Exception as exc:
             await session.rollback()
+            job_try = int(ctx.get("job_try", 1))
+            is_permanent = isinstance(exc, (MemoryError, ValueError))
+            if not is_permanent and job_try < WorkerSettings.max_tries:
+                raise Retry(defer=min(30 * job_try, 120)) from exc
+
+            await set_bypass_rls(session, True)
             job = await session.get(IngestionJob, job_id)
             version = await session.get(DocumentVersion, job.document_version_id) if job else None
             if version:
@@ -210,6 +221,23 @@ async def process_ingestion_job(
                     "failed",
                     error_message=err_msg,
                 )
+                try:
+                    dlq_cache: RedisCacheService = ctx.get("cache_service") or get_cache_service()
+                    await dlq_cache._redis.lpush(
+                        "arq:dlq",
+                        json.dumps(
+                            {
+                                "job_id": str(job.id),
+                                "document_id": str(job.document_id),
+                                "tenant_id": str(job.tenant_id),
+                                "attempts": job.attempt_count,
+                                "error": str(exc)[:300],
+                                "failed_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        ),
+                    )
+                except Exception:
+                    pass
             return f"failed: {exc}"
 
 
@@ -253,6 +281,7 @@ async def _sweep_orphaned_jobs() -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
     try:
         async with async_session_factory() as session:
+            await set_bypass_rls(session, True)
             stale_jobs = (
                 await session.scalars(
                     select(IngestionJob).where(

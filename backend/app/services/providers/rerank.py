@@ -86,14 +86,23 @@ class CohereRerankProvider(RerankProvider):
 
 
 def get_rerank_provider() -> RerankProvider:
-    """Instantiate the configured cloud reranker provider."""
+    """Instantiate the configured cloud reranker provider with backup key/provider fallback."""
     settings = get_settings()
-    if settings.rerank_provider.lower() == "cohere":
-        return CohereRerankProvider(
-            api_key=settings.rerank_api_key,
-            model=settings.rerank_model,
-        )
-    return JinaRerankProvider(
-        api_key=settings.rerank_api_key,
-        model=settings.rerank_model,
-    )
+    provider = settings.rerank_provider.lower()
+    api_key = settings.rerank_api_key
+    model = settings.rerank_model
+
+    if not api_key:
+        if provider == "jina" and settings.embedding_api_key.startswith("jina_"):
+            api_key = settings.embedding_api_key
+        elif provider == "cohere":
+            if settings.embedding_provider.lower() == "cohere" and settings.embedding_api_key:
+                api_key = settings.embedding_api_key
+            elif settings.embedding_api_key.startswith("jina_"):
+                provider = "jina"
+                api_key = settings.embedding_api_key
+                model = "jina-reranker-v2-base-multilingual"
+
+    if provider == "cohere":
+        return CohereRerankProvider(api_key=api_key, model=model)
+    return JinaRerankProvider(api_key=api_key, model=model)

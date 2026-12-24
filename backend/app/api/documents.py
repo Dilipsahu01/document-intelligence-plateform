@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import Document, DocumentVersion, IngestionJob, Tenant
-from app.db.session import get_db
+from app.db.session import get_db, set_tenant_rls
 from app.services.cache import (
     RedisCacheService,
     SlidingWindowRateLimiter,
@@ -43,6 +43,7 @@ async def resolve_tenant(
             tenant = await session.scalar(select(Tenant).where(Tenant.slug == x_tenant_id))
         if not tenant:
             raise HTTPException(status_code=404, detail="Tenant not found.")
+        await set_tenant_rls(session, tenant.id)
         return tenant
 
     tenant = await session.scalar(select(Tenant).where(Tenant.slug == "default"))
@@ -54,6 +55,7 @@ async def resolve_tenant(
         )
         await session.commit()
         tenant = await session.scalar(select(Tenant).where(Tenant.slug == "default"))
+    await set_tenant_rls(session, tenant.id)
     return tenant
 
 
