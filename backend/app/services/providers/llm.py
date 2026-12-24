@@ -433,10 +433,17 @@ def get_fast_model_for_provider(provider_name: str) -> str:
 
 
 def get_llm_provider(provider_override: str | None = None) -> LLMProvider:
-    """Instantiate the requested or default cloud LLM provider."""
+    """Instantiate the requested or default cloud LLM provider, falling back to any configured key."""
     settings = get_settings()
     provider = (provider_override or settings.llm_provider).lower()
     api_key = resolve_provider_key(provider)
+    if not api_key and not provider_override:
+        for fallback in ("gemini", "groq", "anthropic"):
+            fb_key = resolve_provider_key(fallback)
+            if fb_key:
+                provider = fallback
+                api_key = fb_key
+                break
     defaults = DEFAULT_MODELS.get(provider, DEFAULT_MODELS["gemini"])
 
     use_env_models = provider == settings.llm_provider.lower()

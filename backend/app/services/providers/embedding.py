@@ -4,6 +4,7 @@
 
 """Jina AI and Cohere cloud embedding provider implementations."""
 
+import asyncio
 from app.config import get_settings
 from app.services.providers.base import EmbeddingProvider
 from app.services.providers.http_pool import get_http_client
@@ -38,8 +39,15 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             "input": texts,
         }
         client = get_http_client()
-        resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=60.0)
-        resp.raise_for_status()
+        for attempt in range(4):
+            resp = await client.post(self.BASE_URL, headers=headers, json=payload, timeout=60.0)
+            if resp.status_code == 429 and attempt < 3:
+                retry_after = resp.headers.get("Retry-After")
+                delay = float(retry_after) if retry_after and retry_after.isdigit() else (2.0 * (2**attempt))
+                await asyncio.sleep(min(delay, 30.0))
+                continue
+            resp.raise_for_status()
+            break
         data = resp.json()["data"]
         data.sort(key=lambda item: item["index"])
         return [item["embedding"] for item in data]
@@ -80,15 +88,23 @@ class CohereEmbeddingProvider(EmbeddingProvider):
 
 
 def get_embedding_provider() -> EmbeddingProvider:
-    """Instantiate the configured cloud embedding provider."""
+    """Instantiate the configured cloud embedding provider with same-vendor backup key fallback."""
     settings = get_settings()
-    if settings.embedding_provider.lower() == "cohere":
+    provider = settings.embedding_provider.lower()
+    api_key = settings.embedding_api_key
+    if not api_key:
+        if provider == "jina" and settings.rerank_api_key.startswith("jina_"):
+            api_key = settings.rerank_api_key
+        elif provider == "cohere" and settings.rerank_provider.lower() == "cohere":
+            api_key = settings.rerank_api_key
+
+    if provider == "cohere":
         return CohereEmbeddingProvider(
-            api_key=settings.embedding_api_key,
+            api_key=api_key,
             model=settings.embedding_model,
         )
     return JinaEmbeddingProvider(
-        api_key=settings.embedding_api_key,
+        api_key=api_key,
         model=settings.embedding_model,
         dimensions=settings.embedding_dimensions,
     )

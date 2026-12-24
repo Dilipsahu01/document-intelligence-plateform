@@ -8,10 +8,11 @@ import uuid
 import httpx
 from httpx import ASGITransport
 import pytest
+from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.db.models import Chunk, Document, DocumentVersion, Tenant
-from app.db.session import create_engine_and_sessionmaker
+from app.db.session import create_engine_and_sessionmaker, set_tenant_rls
 from app.main import app
 from app.services.cache import RedisCacheService, SlidingWindowRateLimiter
 from app.services.providers.base import RerankProvider, RerankResult
@@ -235,3 +236,76 @@ async def test_sliding_window_rate_limiter() -> None:
         assert retry_after >= 1
     finally:
         await limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_rls_enforces_tenant_isolation() -> None:
+    """Verify PostgreSQL RLS is enabled, forced, and isolates rows across tenants."""
+    engine, session_factory = create_engine_and_sessionmaker()
+    t1_id = uuid.uuid4()
+    t2_id = uuid.uuid4()
+    try:
+        async with session_factory() as session:
+            # 1. Confirm ENABLE + FORCE ROW LEVEL SECURITY on all 7 tenant tables
+            rls_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+                        FROM pg_class c
+                        JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = 'public'
+                          AND c.relname IN (
+                            'documents', 'document_versions', 'chunks',
+                            'ingestion_jobs', 'conversations', 'messages', 'message_feedback'
+                          )
+                        """
+                    )
+                )
+            ).all()
+            assert len(rls_rows) == 7
+            for name, rls_on, rls_forced in rls_rows:
+                assert rls_on is True, f"RLS not enabled on {name}"
+                assert rls_forced is True, f"RLS not forced on {name}"
+
+            session.add_all(
+                [
+                    Tenant(id=t1_id, name="RLS T1", slug=f"rls-t1-{t1_id.hex[:6]}"),
+                    Tenant(id=t2_id, name="RLS T2", slug=f"rls-t2-{t2_id.hex[:6]}"),
+                ]
+            )
+            await session.flush()
+            session.add(
+                Document(
+                    id=uuid.uuid4(),
+                    tenant_id=t1_id,
+                    title="Secret T1 Doc",
+                    filename="secret_t1.pdf",
+                    mime_type="application/pdf",
+                )
+            )
+            await session.commit()
+
+        # 2. Verify cross-tenant isolation under a non-bypass role when available
+        async with session_factory() as session:
+            has_auth_role = await session.scalar(
+                text("SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'")
+            )
+            if has_auth_role:
+                await session.execute(text("SET LOCAL ROLE authenticated"))
+                await set_tenant_rls(session, t2_id)
+                leaked = (await session.scalars(select(Document))).all()
+                assert leaked == []
+
+                await set_tenant_rls(session, t1_id)
+                own = (await session.scalars(select(Document))).all()
+                assert len(own) == 1
+                assert own[0].tenant_id == t1_id
+    finally:
+        async with session_factory() as session:
+            for tid in (t1_id, t2_id):
+                t = await session.get(Tenant, tid)
+                if t:
+                    await session.delete(t)
+            await session.commit()
+        await engine.dispose()
