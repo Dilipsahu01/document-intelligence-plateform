@@ -5,7 +5,7 @@
 """FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -14,7 +14,13 @@ from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.config import get_settings
 from app.services.providers.http_pool import close_http_clients
-from app.services.security import configured_access_codes, is_access_authorized
+from app.services.security import (
+    configured_access_codes,
+    create_human_token,
+    get_client_ip,
+    is_access_authorized,
+    verify_turnstile_with_cloudflare,
+)
 
 settings = get_settings()
 
@@ -74,4 +80,26 @@ async def auth_status(
     return {
         "requires_code": bool(configured_access_codes()),
         "authorized": is_access_authorized(x_access_code),
+    }
+
+
+@app.post("/api/auth/verify-turnstile")
+async def verify_turnstile_session(
+    request: Request,
+    x_turnstile_token: str | None = Header(None, alias="X-Turnstile-Token"),
+) -> dict[str, str | bool | int]:
+    """Exchange a single-use Cloudflare Turnstile token for an IP-bound clearance token."""
+    if not settings.turnstile_secret_key.strip():
+        return {"verified": True, "token": "", "expires_in": 0}
+    if not x_turnstile_token or not x_turnstile_token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Turnstile token required.",
+        )
+    client_ip = get_client_ip(request)
+    await verify_turnstile_with_cloudflare(x_turnstile_token, client_ip)
+    return {
+        "verified": True,
+        "token": create_human_token(client_ip),
+        "expires_in": 7200,
     }
