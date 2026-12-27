@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -74,6 +78,8 @@ jobs:
           S3_ENDPOINT_URL: http://localhost:9000
           S3_ACCESS_KEY_ID: minioadmin
           S3_SECRET_ACCESS_KEY: minioadmin
+          TURNSTILE_SECRET_KEY: ""
+          ACCESS_CODES: ""
         run: uv run pytest -v
 
   frontend:
@@ -100,42 +106,8 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-  deploy:
-    needs: [backend, frontend]
-    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment:
-      name: production
-      url: https://document-intelligence-plateform.vercel.app/
-    steps:
-      - name: Trigger Vercel Deploy
-        run: curl -fsSL -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}"
-
-      - name: Trigger Render API Deploy
-        env:
-          HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
-        run: |
-          if [ -n "$HOOK" ]; then
-            curl -fsSL -X POST "$HOOK"
-          fi
-
-      - name: Trigger Render Worker Deploy
-        env:
-          HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
-        run: |
-          if [ -n "$HOOK" ]; then
-            curl -fsSL -X POST "$HOOK"
-          fi
-
-      - name: Post-Deploy Health Smoke Check
-        run: |
-          sleep 30
-          curl -fsS --max-time 30 "https://document-intelligence-plateform.vercel.app/api/health" || true
-          curl -fsS --max-time 30 "https://docintel-api-2cvb.onrender.com/health" || true
-          curl -fsS --max-time 30 "https://docintel-worker.wittysky-5963f44c.koreacentral.azurecontainerapps.io/health" || true
-
   publish-worker:
-    needs: [backend]
+    needs: [backend, frontend]
     if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -177,3 +149,37 @@ jobs:
             --name docintel-worker \
             --resource-group docintel-kc-rg \
             --image ghcr.io/dilipsahu01/docintel-worker:${{ github.sha }}
+
+      - name: Verify Azure Worker Health
+        run: |
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 20 \
+            "https://docintel-worker.wittysky-5963f44c.koreacentral.azurecontainerapps.io/health"
+
+  deploy:
+    needs: [backend, frontend, publish-worker]
+    if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://document-intelligence-plateform.vercel.app/
+    steps:
+      - name: Trigger Render API Deploy
+        env:
+          HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK"
+          fi
+
+      - name: Trigger Vercel Deploy
+        run: curl -fsSL -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}"
+
+      - name: Post-Deploy Health Smoke Check
+        run: |
+          sleep 30
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 20 \
+            "https://docintel-api-2cvb.onrender.com/health"
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 20 \
+            "https://document-intelligence-plateform.vercel.app/api/health"
+          curl -fsS --retry 3 --retry-delay 10 --retry-all-errors --max-time 20 \
+            "https://docintel-worker.wittysky-5963f44c.koreacentral.azurecontainerapps.io/health"
