@@ -74,6 +74,8 @@ jobs:
           S3_ENDPOINT_URL: http://localhost:9000
           S3_ACCESS_KEY_ID: minioadmin
           S3_SECRET_ACCESS_KEY: minioadmin
+          TURNSTILE_SECRET_KEY: ""
+          ACCESS_CODES: ""
         run: uv run pytest -v
 
   frontend:
