@@ -18,7 +18,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import get_settings
+from app.config import get_settings, normalize_redis_dsn
 from app.db.models import Chunk, Document, DocumentVersion, IngestionJob
 from app.db.session import async_session_factory, set_bypass_rls, set_tenant_rls
 from app.services.cache import RedisCacheService, get_cache_service
@@ -324,14 +324,15 @@ async def _on_shutdown(ctx: dict) -> None:
 def _resolve_worker_redis_dsn() -> str:
     """Use primary REDIS_URL if reachable, otherwise fall back to REDIS_URL_2."""
     settings = get_settings()
-    fallback = settings.redis_url_2.strip()
+    primary = normalize_redis_dsn(settings.redis_url)
+    fallback = normalize_redis_dsn(settings.redis_url_2)
     if not fallback:
-        return settings.redis_url
+        return primary
     try:
-        client = sync_redis.from_url(settings.redis_url, socket_connect_timeout=5, socket_timeout=5)
+        client = sync_redis.from_url(primary, socket_connect_timeout=5, socket_timeout=5)
         try:
             client.ping()
-            return settings.redis_url
+            return primary
         finally:
             client.close()
     except (RedisError, TimeoutError, OSError):
@@ -348,3 +349,4 @@ class WorkerSettings:
     max_jobs = 1
     max_tries = 2
     job_timeout = 300
+    poll_delay = 15.0

@@ -71,3 +71,19 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return cached application settings."""
     return Settings()
+
+
+def normalize_redis_dsn(raw: str) -> str:
+    """Normalize a Redis DSN, extracting the URL if pasted as a redis-cli command."""
+    val = raw.strip().strip('"').strip("'")
+    if not val:
+        return ""
+    if "://" in val and not val.startswith(("redis://", "rediss://")):
+        has_tls = "--tls" in val
+        for token in val.split():
+            if token.startswith(("redis://", "rediss://")):
+                val = token
+                break
+        if has_tls and val.startswith("redis://"):
+            val = "rediss://" + val[len("redis://") :]
+    return val

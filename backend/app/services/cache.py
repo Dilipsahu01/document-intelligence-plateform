@@ -12,12 +12,12 @@ from functools import lru_cache
 import redis.asyncio as aioredis
 from redis.exceptions import RedisError
 
-from app.config import get_settings
+from app.config import get_settings, normalize_redis_dsn
 
 
 def _make_redis_client(redis_url: str) -> aioredis.Redis:
     return aioredis.from_url(
-        redis_url,
+        normalize_redis_dsn(redis_url),
         decode_responses=True,
         socket_connect_timeout=10,
         socket_timeout=10,
@@ -32,9 +32,11 @@ class _FailoverRedisBase:
     def __init__(self, redis_url: str, fallback_url: str | None = None) -> None:
         if fallback_url is None:
             fallback_url = get_settings().redis_url_2
-        self._clients: list[aioredis.Redis] = [_make_redis_client(redis_url)]
-        if fallback_url and fallback_url.strip() and fallback_url.strip() != redis_url.strip():
-            self._clients.append(_make_redis_client(fallback_url.strip()))
+        primary = normalize_redis_dsn(redis_url)
+        fallback = normalize_redis_dsn(fallback_url or "")
+        self._clients: list[aioredis.Redis] = [_make_redis_client(primary)]
+        if fallback and fallback != primary:
+            self._clients.append(_make_redis_client(fallback))
         self._active_idx = 0
 
     @property
