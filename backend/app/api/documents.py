@@ -4,6 +4,7 @@
 
 """Document upload, listing, and ingestion job status endpoints."""
 
+from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
@@ -38,13 +39,30 @@ async def resolve_tenant(
 ) -> Tenant:
     """Resolve tenant by UUID/slug or fall back to the default local tenant."""
     if x_tenant_id:
+        tenant_uuid: uuid.UUID | None = None
         try:
             tenant_uuid = uuid.UUID(x_tenant_id)
             tenant = await session.get(Tenant, tenant_uuid)
         except ValueError:
             tenant = await session.scalar(select(Tenant).where(Tenant.slug == x_tenant_id))
+        if not tenant and tenant_uuid is not None:
+            await session.execute(
+                pg_insert(Tenant)
+                .values(
+                    id=tenant_uuid,
+                    name="Private Workspace",
+                    slug=f"ws-{tenant_uuid.hex[:12]}",
+                )
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+            await session.commit()
+            tenant = await session.get(Tenant, tenant_uuid)
         if not tenant:
             raise HTTPException(status_code=404, detail="Tenant not found.")
+        now = datetime.now(timezone.utc)
+        if tenant.last_active_at < now - timedelta(hours=1):
+            tenant.last_active_at = now
+            await session.commit()
         await set_tenant_rls(session, tenant.id)
         return tenant
 
