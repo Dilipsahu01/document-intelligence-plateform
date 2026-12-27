@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = 15
     low_memory_mode: bool = True
     access_codes: str = ""
+    turnstile_secret_key: str = ""
     port: int = 8001
 
 

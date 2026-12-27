@@ -25,7 +25,7 @@ from app.services.cache import (
 from app.services.deletion import hard_delete_document
 from app.services.ingestion.validator import FileValidationError, validate_upload
 from app.services.providers.http_pool import get_http_client
-from app.services.security import get_client_ip, require_access_code
+from app.services.security import get_client_ip, require_access_code, require_turnstile
 from app.services.storage import ObjectStorageService, get_storage_service
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ async def _push_job_to_worker(job_id: str, document_id: str) -> None:
 @router.post(
     "/upload",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_access_code)],
+    dependencies=[Depends(require_access_code), Depends(require_turnstile)],
 )
 async def upload_document(
     request: Request,

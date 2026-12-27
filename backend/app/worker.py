@@ -140,7 +140,12 @@ async def _run_single_attempt(
 
     await _set_job_status(session, job, "embedding")
 
-    hashes = list({c.content_hash for c in candidates})
+    hashes = sorted({c.content_hash for c in candidates})
+    for content_hash in hashes:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:h))"),
+            {"h": f"{job.tenant_id}:{content_hash}"},
+        )
     existing_rows = (
         await session.execute(
             select(Chunk.content_hash, Chunk.embedding)
@@ -308,9 +313,15 @@ async def process_ingestion_job(ctx: dict, job_id_str: str) -> str:
         return f"failed: {_sanitize_error(last_exc)}"
 
 
-async def _recover_queued_jobs(queue: asyncio.Queue[str]) -> int:
-    """Reset stale processing jobs (>15m) and enqueue all queued jobs once on startup."""
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+async def _recover_queued_jobs(
+    queue: asyncio.Queue[str],
+    *,
+    queued_min_age_seconds: int = 0,
+) -> int:
+    """Reset stale processing jobs (>5m) with SKIP LOCKED and enqueue stranded queued jobs."""
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=5)
+    queued_cutoff = now - timedelta(seconds=queued_min_age_seconds)
     recovered = 0
     try:
         async with async_session_factory() as session:
@@ -321,33 +332,50 @@ async def _recover_queued_jobs(queue: asyncio.Queue[str]) -> int:
                     UPDATE ingestion_jobs
                     SET status = 'queued',
                         updated_at = NOW(),
-                        error_message = 'Recovered after worker restart.'
-                    WHERE status IN ('parsing', 'ocr', 'chunking', 'embedding')
-                      AND updated_at < :cutoff
+                        error_message = 'Recovered stale processing lock.'
+                    WHERE id IN (
+                        SELECT id FROM ingestion_jobs
+                        WHERE status IN ('parsing', 'ocr', 'chunking', 'embedding')
+                          AND updated_at < :cutoff
+                        FOR UPDATE SKIP LOCKED
+                    )
                     """
                 ),
-                {"cutoff": cutoff},
+                {"cutoff": stale_cutoff},
             )
             await session.commit()
 
             await set_bypass_rls(session, True)
-            rows = (
-                await session.execute(
-                    select(IngestionJob.id)
-                    .where(IngestionJob.status == "queued")
-                    .order_by(IngestionJob.created_at.asc())
-                )
-            ).all()
+            stmt = (
+                select(IngestionJob.id)
+                .where(IngestionJob.status == "queued")
+                .order_by(IngestionJob.created_at.asc())
+            )
+            if queued_min_age_seconds > 0:
+                stmt = stmt.where(IngestionJob.updated_at < queued_cutoff)
+            rows = (await session.execute(stmt)).all()
             for (jid,) in rows:
                 await queue.put(str(jid))
                 recovered += 1
     except Exception as exc:
-        logger.warning("Startup job recovery failed: %s", exc)
+        logger.warning("Job recovery sweep failed: %s", exc)
     return recovered
 
 
+async def _periodic_recovery_loop(
+    queue: asyncio.Queue[str],
+    interval_seconds: int = 60,
+) -> None:
+    """Periodically sweep stranded queued jobs (>60s) and stale locks (>5m)."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        recovered = await _recover_queued_jobs(queue, queued_min_age_seconds=interval_seconds)
+        if recovered:
+            logger.info("Periodic recovery sweep enqueued %d stranded job(s)", recovered)
+
+
 async def _consumer_loop(queue: asyncio.Queue[str], sem: asyncio.Semaphore) -> None:
-    """Sequential background consumer bounded to 1 job at a time for 512 MB RAM safety."""
+    """Sequential background consumer bounded to 1 job at a time for 1 GiB RAM safety."""
     while True:
         job_id_str = await queue.get()
         try:
@@ -369,19 +397,22 @@ async def lifespan(worker_app: FastAPI):
     sem = asyncio.Semaphore(1)
     worker_app.state.ingest_queue = queue
 
-    recovered = await _recover_queued_jobs(queue)
+    recovered = await _recover_queued_jobs(queue, queued_min_age_seconds=0)
     if recovered:
         logger.info("Recovered %d queued job(s) on worker startup", recovered)
 
     consumer_task = asyncio.create_task(_consumer_loop(queue, sem))
+    recovery_task = asyncio.create_task(_periodic_recovery_loop(queue, interval_seconds=60))
     try:
         yield
     finally:
+        recovery_task.cancel()
         consumer_task.cancel()
-        try:
-            await consumer_task
-        except asyncio.CancelledError:
-            pass
+        for task in (recovery_task, consumer_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         await close_http_clients()
 
 

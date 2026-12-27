@@ -148,6 +148,31 @@ class RedisCacheService(_FailoverRedisBase):
             return 0
 
 
+_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window_start = tonumber(ARGV[2])
+local window_seconds = tonumber(ARGV[3])
+local max_requests = tonumber(ARGV[4])
+local member = ARGV[5]
+
+redis.call('ZREMRANGEBYSCORE', key, 0, window_start)
+local current_count = redis.call('ZCARD', key)
+if current_count >= max_requests then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    local retry_after = window_seconds
+    if oldest and oldest[2] then
+        retry_after = math.max(1, math.floor(window_seconds - (now - tonumber(oldest[2]))))
+    end
+    return {0, retry_after}
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('EXPIRE', key, window_seconds + 1)
+return {1, 0}
+"""
+
+
 class SlidingWindowRateLimiter(_FailoverRedisBase):
     """Redis sorted-set sliding-window rate limiter per tenant with failover."""
 
@@ -170,23 +195,17 @@ class SlidingWindowRateLimiter(_FailoverRedisBase):
         member = f"{now}:{uuid.uuid4().hex[:8]}"
 
         async def _check(r: aioredis.Redis) -> tuple[bool, int]:
-            pipe = r.pipeline()
-            pipe.zremrangebyscore(key, 0, window_start)
-            pipe.zcard(key)
-            pipe.zadd(key, {member: now})
-            pipe.expire(key, self.window_seconds + 1)
-            _, current_count, _, _ = await pipe.execute()
-
-            if current_count >= self.max_requests:
-                await r.zrem(key, member)
-                oldest = await r.zrange(key, 0, 0, withscores=True)
-                retry_after = (
-                    max(1, int(self.window_seconds - (now - oldest[0][1])))
-                    if oldest
-                    else self.window_seconds
-                )
-                return False, retry_after
-            return True, 0
+            res = await r.eval(
+                _SLIDING_WINDOW_LUA,
+                1,
+                key,
+                str(now),
+                str(window_start),
+                str(self.window_seconds),
+                str(self.max_requests),
+                member,
+            )
+            return bool(int(res[0])), int(res[1])
 
         try:
             return await self._with_failover(_check)
