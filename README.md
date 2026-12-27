@@ -18,9 +18,9 @@ A cloud-native, multi-tenant **Hybrid RAG** platform for ingesting PDFs, Word do
 | :--- | :--- | :--- |
 | **Frontend** | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4 | Streaming chat UI, inline citation drawers, paginated history, drag-and-drop upload |
 | **Backend API** | FastAPI, SQLAlchemy Async, Alembic, HTTP connection pooling | Multi-tenant REST and SSE endpoints, query rewriting, deterministic grounding checks |
-| **Async Workers & OCR** | ARQ, PyMuPDF, Tesseract 5, Cloud Vision fallback | Container-aware memory-bounded ingestion, duplicate detection, table-aware parsing, OCR |
-| **Database & Search** | PostgreSQL (`pgvector` HNSW, `tsvector` GIN), Row-Level Security | Tenant-isolated hybrid search, Reciprocal Rank Fusion, atomic version switching |
-| **Cache, Queue & Storage** | Redis, S3-compatible Object Storage | Background job queue with dead-letter handling, query caching, rate limiting, raw file storage |
+| **Async Workers & OCR** | FastAPI Worker, PyMuPDF, Tesseract 5, Cloud Vision fallback | Direct HTTP push ingestion, container-aware memory guard, duplicate detection, table parsing, OCR |
+| **Database & Search** | PostgreSQL (`pgvector` HNSW, `tsvector` GIN), Row-Level Security | Tenant-isolated hybrid search, Reciprocal Rank Fusion, atomic version switching, job recovery |
+| **Cache & Storage** | Redis, S3-compatible Object Storage | Query caching, sliding-window rate limiting, raw file storage |
 | **AI & Reranking** | Google Gemini, Jina AI, Groq, Anthropic Claude, Cohere | Config-driven switching across LLM, embedding, and reranking providers |
 | **Testing & Benchmarking** | Pytest, Custom Evaluation Harness, Locust | Automated regression suite, stratified industry benchmarks, load profiling |
 
@@ -29,9 +29,9 @@ A cloud-native, multi-tenant **Hybrid RAG** platform for ingesting PDFs, Word do
 ## Core Engineering Highlights
 
 - **Resilient, Memory-Bounded Ingestion:**
+  - Dispatches ingestion via authenticated direct HTTP push from the API to the worker (`0` idle Redis polling) with automatic Postgres startup recovery for queued or interrupted jobs.
   - Enforces dynamic container memory budgeting (reserving 20% headroom) to prevent out-of-memory worker crashes on large PDFs.
-  - Combines native table extraction with automatic Vision OCR fallback for scanned or low-text pages.
-  - Retries transient failures with exponential backoff and routes exhausted jobs to a Redis dead-letter queue.
+  - Combines native table extraction with automatic Vision OCR fallback and retries transient failures with in-process exponential backoff.
 - **Hybrid Retrieval & Grounding Guardrails:**
   - Fuses dense vector similarity and full-text search in a single database round-trip using Reciprocal Rank Fusion, followed by cross-encoder reranking.
   - Triggers multi-query expansion on medium-confidence retrievals and abstains automatically when evidence falls below the confidence gate.

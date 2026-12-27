@@ -18,4 +18,4 @@ RUN uv sync --frozen --no-dev
 RUN useradd --create-home --shell /bin/bash workeruser && chown -R workeruser:workeruser /app
 USER workeruser
 
-CMD ["/app/.venv/bin/arq", "app.worker.WorkerSettings"]
+CMD ["sh", "-c", "/app/.venv/bin/uvicorn app.worker:app --host 0.0.0.0 --port ${PORT:-8001}"]
