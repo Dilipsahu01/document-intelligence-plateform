@@ -1,0 +1,23 @@
+name: Inactive Workspace Cleanup
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Purge Workspaces Inactive > 7 Days
+        env:
+          WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
+        run: |
+          if [ -z "$WORKER_SECRET" ]; then
+            echo "WORKER_SECRET secret not configured; skipping."
+            exit 0
+          fi
+          curl -fsS --retry 3 --retry-delay 15 --retry-all-errors --max-time 60 \
+            -X POST \
+            -H "X-Worker-Secret: $WORKER_SECRET" \
+            "https://docintel-api-2cvb.onrender.com/api/admin/cleanup-inactive?inactive_days=7"

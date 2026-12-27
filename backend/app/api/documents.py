@@ -4,6 +4,7 @@
 
 """Document upload, listing, and ingestion job status endpoints."""
 
+from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
@@ -58,6 +59,10 @@ async def resolve_tenant(
             tenant = await session.get(Tenant, tenant_uuid)
         if not tenant:
             raise HTTPException(status_code=404, detail="Tenant not found.")
+        now = datetime.now(timezone.utc)
+        if tenant.last_active_at < now - timedelta(hours=1):
+            tenant.last_active_at = now
+            await session.commit()
         await set_tenant_rls(session, tenant.id)
         return tenant
 

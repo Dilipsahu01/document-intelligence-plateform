@@ -5,15 +5,32 @@
 """FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import hmac
+
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from sqlalchemy import delete, select
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.config import get_settings
+from app.db.models import (
+    Chunk,
+    Conversation,
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    Message,
+    MessageFeedback,
+    Tenant,
+)
+from app.db.session import async_session_factory, set_bypass_rls, set_tenant_rls
+from app.services.cache import get_cache_service
 from app.services.providers.http_pool import close_http_clients
+from app.services.storage import get_storage_service
 from app.services.security import (
     configured_access_codes,
     create_human_token,
@@ -103,3 +120,67 @@ async def verify_turnstile_session(
         "token": create_human_token(client_ip),
         "expires_in": 7200,
     }
+
+
+@app.post("/api/admin/cleanup-inactive")
+async def cleanup_inactive_tenants(
+    inactive_days: int = 7,
+    x_worker_secret: str | None = Header(None, alias="X-Worker-Secret"),
+) -> dict[str, int]:
+    """Delete workspaces, DB rows, and S3 files inactive for more than inactive_days."""
+    expected = settings.worker_secret
+    if not expected or not x_worker_secret or not hmac.compare_digest(x_worker_secret, expected):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid worker secret.")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=inactive_days)
+    storage = get_storage_service()
+    cache = get_cache_service()
+    deleted_tenants = 0
+    deleted_s3 = 0
+
+    async with async_session_factory() as session:
+        await set_bypass_rls(session, True)
+        stale_tenants = (
+            await session.scalars(
+                select(Tenant).where(
+                    Tenant.slug != "default",
+                    Tenant.last_active_at < cutoff,
+                )
+            )
+        ).all()
+
+        for tenant in stale_tenants:
+            await set_bypass_rls(session, False)
+            await set_tenant_rls(session, tenant.id)
+
+            storage_keys = (
+                await session.scalars(
+                    select(DocumentVersion.storage_key).where(
+                        DocumentVersion.tenant_id == tenant.id
+                    )
+                )
+            ).all()
+            for key in storage_keys:
+                try:
+                    storage.delete_object(key)
+                    deleted_s3 += 1
+                except Exception:
+                    pass
+
+            await cache.invalidate_tenant(tenant.id)
+            for model in (
+                MessageFeedback,
+                Message,
+                Conversation,
+                IngestionJob,
+                Chunk,
+                DocumentVersion,
+                Document,
+            ):
+                await session.execute(delete(model).where(model.tenant_id == tenant.id))
+            await session.execute(delete(Tenant).where(Tenant.id == tenant.id))
+            deleted_tenants += 1
+
+        await session.commit()
+
+    return {"deleted_tenants": deleted_tenants, "deleted_s3_objects": deleted_s3}

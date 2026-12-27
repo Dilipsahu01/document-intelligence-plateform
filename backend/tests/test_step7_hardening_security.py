@@ -182,3 +182,61 @@ async def test_gzip_compresses_large_json_and_skips_sse_stream() -> None:
         sse_res = await client.post("/api/chat/stream", headers={"Accept-Encoding": "gzip"})
         assert sse_res.status_code == 200
         assert "gzip" not in sse_res.headers.get("content-encoding", "")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_inactive_tenants_purges_old_and_keeps_recent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify /api/admin/cleanup-inactive requires X-Worker-Secret and purges >7d tenants."""
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("WORKER_SECRET", "cleanup-test-secret")
+    get_settings.cache_clear()
+    engine, session_factory = create_engine_and_sessionmaker()
+    old_id = uuid.uuid4()
+    recent_id = uuid.uuid4()
+    try:
+        async with session_factory() as session:
+            now = datetime.now(timezone.utc)
+            session.add(
+                Tenant(
+                    id=old_id,
+                    name="Stale Workspace",
+                    slug=f"ws-old-{old_id.hex[:8]}",
+                    last_active_at=now - timedelta(days=9),
+                )
+            )
+            session.add(
+                Tenant(
+                    id=recent_id,
+                    name="Active Workspace",
+                    slug=f"ws-act-{recent_id.hex[:8]}",
+                    last_active_at=now - timedelta(days=1),
+                )
+            )
+            await session.commit()
+
+        # Reload settings on app.main for this test
+        import app.main as main_mod
+        monkeypatch.setattr(main_mod, "settings", get_settings())
+
+        transport = ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            bad = await client.post("/api/admin/cleanup-inactive")
+            assert bad.status_code == 401
+
+            ok = await client.post(
+                "/api/admin/cleanup-inactive?inactive_days=7",
+                headers={"X-Worker-Secret": "cleanup-test-secret"},
+            )
+            assert ok.status_code == 200
+            assert ok.json()["deleted_tenants"] >= 1
+
+        async with session_factory() as session:
+            assert await session.get(Tenant, old_id) is None
+            assert await session.get(Tenant, recent_id) is not None
+    finally:
+        monkeypatch.delenv("WORKER_SECRET", raising=False)
+        get_settings.cache_clear()
+        await engine.dispose()
