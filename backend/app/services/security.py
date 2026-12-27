@@ -4,12 +4,17 @@
 
 """Client IP extraction and invite access-code verification helpers."""
 
+import hashlib
+import hmac
+import time
+
 from fastapi import Header, HTTPException, Request, status
 import httpx
 
 from app.config import get_settings
 
 _TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+_HUMAN_TOKEN_TTL_SECONDS = 7200
 
 
 def get_client_ip(request: Request) -> str:
@@ -51,27 +56,43 @@ async def require_access_code(
         )
 
 
-async def require_turnstile(
-    request: Request,
-    x_turnstile_token: str | None = Header(None, alias="X-Turnstile-Token"),
-) -> None:
-    """Verify Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured."""
+def create_human_token(client_ip: str, ttl_seconds: int = _HUMAN_TOKEN_TTL_SECONDS) -> str:
+    """Create a short-lived IP-bound HMAC token after Turnstile passes."""
+    secret = get_settings().turnstile_secret_key.strip().encode("utf-8")
+    exp = int(time.time()) + ttl_seconds
+    payload = f"{client_ip}:{exp}".encode("utf-8")
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def verify_human_token(token: str | None, client_ip: str) -> bool:
+    """Validate a short-lived IP-bound HMAC human verification token."""
     secret = get_settings().turnstile_secret_key.strip()
-    if not secret:
-        return
-    if not x_turnstile_token or not x_turnstile_token.strip():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Human verification required. Please refresh and try again.",
-        )
+    if not secret or not token or "." not in token:
+        return False
+    exp_str, sig = token.strip().split(".", 1)
+    try:
+        exp = int(exp_str)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    payload = f"{client_ip}:{exp}".encode("utf-8")
+    expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+async def verify_turnstile_with_cloudflare(token: str, client_ip: str) -> None:
+    """Verify a single-use Cloudflare Turnstile token via siteverify."""
+    secret = get_settings().turnstile_secret_key.strip()
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.post(
                 _TURNSTILE_VERIFY_URL,
                 data={
                     "secret": secret,
-                    "response": x_turnstile_token.strip(),
-                    "remoteip": get_client_ip(request),
+                    "response": token.strip(),
+                    "remoteip": client_ip,
                 },
             )
         result = resp.json()
@@ -86,3 +107,23 @@ async def require_turnstile(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bot verification failed. Please refresh and try again.",
         )
+
+
+async def require_turnstile(
+    request: Request,
+    x_turnstile_token: str | None = Header(None, alias="X-Turnstile-Token"),
+    x_human_token: str | None = Header(None, alias="X-Human-Token"),
+) -> None:
+    """Verify Cloudflare Turnstile or IP-bound human clearance token when configured."""
+    secret = get_settings().turnstile_secret_key.strip()
+    if not secret:
+        return
+    client_ip = get_client_ip(request)
+    if verify_human_token(x_human_token, client_ip):
+        return
+    if not x_turnstile_token or not x_turnstile_token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Human verification required. Please refresh and try again.",
+        )
+    await verify_turnstile_with_cloudflare(x_turnstile_token, client_ip)
