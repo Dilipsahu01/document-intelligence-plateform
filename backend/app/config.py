@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
+    redis_url_2: str = ""
 
     # Object Storage (S3 / MinIO / R2)
     s3_endpoint_url: str = "http://localhost:9000"
