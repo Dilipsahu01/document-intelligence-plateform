@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
+from app.config import get_settings, normalize_redis_dsn
 from app.db.models import Document, DocumentVersion, IngestionJob, Tenant
 from app.db.session import get_db, set_tenant_rls
 from app.services.cache import (
@@ -63,7 +63,7 @@ async def resolve_tenant(
 async def _get_arq_pool(request: Request, dsn: str | None = None, attr: str = "arq_pool") -> ArqRedis:
     pool = getattr(request.app.state, attr, None)
     if pool is None:
-        target_dsn = dsn or get_settings().redis_url
+        target_dsn = normalize_redis_dsn(dsn or get_settings().redis_url)
         pool = await create_pool(RedisSettings.from_dsn(target_dsn))
         setattr(request.app.state, attr, pool)
     return pool
@@ -72,14 +72,16 @@ async def _get_arq_pool(request: Request, dsn: str | None = None, attr: str = "a
 async def _enqueue_ingestion_job(request: Request, job_id: str) -> None:
     """Enqueue an ingestion job on primary Redis, failing over to REDIS_URL_2 on error."""
     settings = get_settings()
+    primary = normalize_redis_dsn(settings.redis_url)
+    fallback = normalize_redis_dsn(settings.redis_url_2)
     try:
-        pool = await _get_arq_pool(request, settings.redis_url, "arq_pool")
+        pool = await _get_arq_pool(request, primary, "arq_pool")
         await pool.enqueue_job("process_ingestion_job", job_id)
     except (RedisError, TimeoutError, OSError):
-        if not settings.redis_url_2.strip():
+        if not fallback:
             raise
         request.app.state.arq_pool = None
-        fallback_pool = await _get_arq_pool(request, settings.redis_url_2.strip(), "arq_pool_2")
+        fallback_pool = await _get_arq_pool(request, fallback, "arq_pool_2")
         await fallback_pool.enqueue_job("process_ingestion_job", job_id)
 
 
