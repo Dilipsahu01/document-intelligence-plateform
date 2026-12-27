@@ -6,6 +6,7 @@
 
 import uuid
 from arq.connections import ArqRedis, RedisSettings, create_pool
+from redis.exceptions import RedisError
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
@@ -59,12 +60,27 @@ async def resolve_tenant(
     return tenant
 
 
-async def _get_arq_pool(request: Request) -> ArqRedis:
-    pool = getattr(request.app.state, "arq_pool", None)
+async def _get_arq_pool(request: Request, dsn: str | None = None, attr: str = "arq_pool") -> ArqRedis:
+    pool = getattr(request.app.state, attr, None)
     if pool is None:
-        pool = await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
-        request.app.state.arq_pool = pool
+        target_dsn = dsn or get_settings().redis_url
+        pool = await create_pool(RedisSettings.from_dsn(target_dsn))
+        setattr(request.app.state, attr, pool)
     return pool
+
+
+async def _enqueue_ingestion_job(request: Request, job_id: str) -> None:
+    """Enqueue an ingestion job on primary Redis, failing over to REDIS_URL_2 on error."""
+    settings = get_settings()
+    try:
+        pool = await _get_arq_pool(request, settings.redis_url, "arq_pool")
+        await pool.enqueue_job("process_ingestion_job", job_id)
+    except (RedisError, TimeoutError, OSError):
+        if not settings.redis_url_2.strip():
+            raise
+        request.app.state.arq_pool = None
+        fallback_pool = await _get_arq_pool(request, settings.redis_url_2.strip(), "arq_pool_2")
+        await fallback_pool.enqueue_job("process_ingestion_job", job_id)
 
 
 @router.post(
@@ -217,8 +233,7 @@ async def upload_document(
     session.add(job)
     await session.commit()
 
-    arq_pool = await _get_arq_pool(request)
-    await arq_pool.enqueue_job("process_ingestion_job", str(job.id))
+    await _enqueue_ingestion_job(request, str(job.id))
 
     return {
         "deduplicated": False,

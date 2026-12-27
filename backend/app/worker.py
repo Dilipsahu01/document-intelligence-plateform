@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from arq import Retry
 from arq.connections import RedisSettings
+import redis as sync_redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -319,13 +321,30 @@ async def _on_shutdown(ctx: dict) -> None:
         await server.wait_closed()
 
 
+def _resolve_worker_redis_dsn() -> str:
+    """Use primary REDIS_URL if reachable, otherwise fall back to REDIS_URL_2."""
+    settings = get_settings()
+    fallback = settings.redis_url_2.strip()
+    if not fallback:
+        return settings.redis_url
+    try:
+        client = sync_redis.from_url(settings.redis_url, socket_connect_timeout=5, socket_timeout=5)
+        try:
+            client.ping()
+            return settings.redis_url
+        finally:
+            client.close()
+    except (RedisError, TimeoutError, OSError):
+        return fallback
+
+
 class WorkerSettings:
     """ARQ worker configuration with Render-compatible /health HTTP server."""
 
     functions = [process_ingestion_job]
     on_startup = _on_startup
     on_shutdown = _on_shutdown
-    redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    redis_settings = RedisSettings.from_dsn(_resolve_worker_redis_dsn())
     max_jobs = 1
     max_tries = 2
     job_timeout = 300

@@ -15,18 +15,52 @@ from redis.exceptions import RedisError
 from app.config import get_settings
 
 
-class RedisCacheService:
-    """Tenant-scoped Redis cache with document-tag invalidation."""
+def _make_redis_client(redis_url: str) -> aioredis.Redis:
+    return aioredis.from_url(
+        redis_url,
+        decode_responses=True,
+        socket_connect_timeout=10,
+        socket_timeout=10,
+        health_check_interval=30,
+        retry_on_timeout=True,
+    )
 
-    def __init__(self, redis_url: str) -> None:
-        self._redis = aioredis.from_url(
-            redis_url,
-            decode_responses=True,
-            socket_connect_timeout=10,
-            socket_timeout=10,
-            health_check_interval=30,
-            retry_on_timeout=True,
-        )
+
+class _FailoverRedisBase:
+    """Shared primary -> fallback Redis client switching on connection/quota errors."""
+
+    def __init__(self, redis_url: str, fallback_url: str | None = None) -> None:
+        if fallback_url is None:
+            fallback_url = get_settings().redis_url_2
+        self._clients: list[aioredis.Redis] = [_make_redis_client(redis_url)]
+        if fallback_url and fallback_url.strip() and fallback_url.strip() != redis_url.strip():
+            self._clients.append(_make_redis_client(fallback_url.strip()))
+        self._active_idx = 0
+
+    @property
+    def _redis(self) -> aioredis.Redis:
+        return self._clients[self._active_idx]
+
+    async def _with_failover(self, op):
+        try:
+            return await op(self._clients[self._active_idx])
+        except (RedisError, TimeoutError, OSError):
+            if len(self._clients) > 1:
+                next_idx = (self._active_idx + 1) % len(self._clients)
+                self._active_idx = next_idx
+                return await op(self._clients[next_idx])
+            raise
+
+    async def close(self) -> None:
+        for client in self._clients:
+            await client.aclose()
+
+
+class RedisCacheService(_FailoverRedisBase):
+    """Tenant-scoped Redis cache with document-tag invalidation and failover."""
+
+    def __init__(self, redis_url: str, fallback_url: str | None = None) -> None:
+        super().__init__(redis_url, fallback_url)
 
     @staticmethod
     def build_query_key(
@@ -42,7 +76,7 @@ class RedisCacheService:
 
     async def get_json(self, key: str) -> dict | list | None:
         try:
-            raw = await self._redis.get(key)
+            raw = await self._with_failover(lambda r: r.get(key))
         except (RedisError, TimeoutError, OSError):
             return None
         if raw is None:
@@ -59,8 +93,9 @@ class RedisCacheService:
         ttl_seconds: int = 300,
     ) -> None:
         payload = json.dumps(value)
-        try:
-            pipe = self._redis.pipeline()
+
+        async def _write(r: aioredis.Redis) -> None:
+            pipe = r.pipeline()
             pipe.set(key, payload, ex=ttl_seconds)
             tenant_tag = f"tag:{tenant_id}:all"
             pipe.sadd(tenant_tag, key)
@@ -70,51 +105,58 @@ class RedisCacheService:
                 pipe.sadd(doc_tag, key)
                 pipe.expire(doc_tag, ttl_seconds)
             await pipe.execute()
+
+        try:
+            await self._with_failover(_write)
         except (RedisError, TimeoutError, OSError):
             pass
 
     async def invalidate_document(self, tenant_id: uuid.UUID, document_id: uuid.UUID) -> int:
         """Purge all cached entries referencing a specific document."""
         doc_tag = f"tag:{tenant_id}:doc:{document_id}"
-        try:
-            keys = list(await self._redis.smembers(doc_tag))
+
+        async def _inv(r: aioredis.Redis) -> int:
+            keys = list(await r.smembers(doc_tag))
             deleted = 0
             if keys:
-                deleted = await self._redis.delete(*keys)
-            await self._redis.delete(doc_tag)
+                deleted = await r.delete(*keys)
+            await r.delete(doc_tag)
             return int(deleted)
+
+        try:
+            return await self._with_failover(_inv)
         except (RedisError, TimeoutError, OSError):
             return 0
 
     async def invalidate_tenant(self, tenant_id: uuid.UUID) -> int:
         """Purge all cached entries for a tenant (e.g. on new version activation)."""
         tenant_tag = f"tag:{tenant_id}:all"
-        try:
-            keys = list(await self._redis.smembers(tenant_tag))
+
+        async def _inv(r: aioredis.Redis) -> int:
+            keys = list(await r.smembers(tenant_tag))
             deleted = 0
             if keys:
-                deleted = await self._redis.delete(*keys)
-            await self._redis.delete(tenant_tag)
+                deleted = await r.delete(*keys)
+            await r.delete(tenant_tag)
             return int(deleted)
+
+        try:
+            return await self._with_failover(_inv)
         except (RedisError, TimeoutError, OSError):
             return 0
 
-    async def close(self) -> None:
-        await self._redis.aclose()
 
+class SlidingWindowRateLimiter(_FailoverRedisBase):
+    """Redis sorted-set sliding-window rate limiter per tenant with failover."""
 
-class SlidingWindowRateLimiter:
-    """Redis sorted-set sliding-window rate limiter per tenant."""
-
-    def __init__(self, redis_url: str, max_requests: int = 30, window_seconds: int = 60) -> None:
-        self._redis = aioredis.from_url(
-            redis_url,
-            decode_responses=True,
-            socket_connect_timeout=10,
-            socket_timeout=10,
-            health_check_interval=30,
-            retry_on_timeout=True,
-        )
+    def __init__(
+        self,
+        redis_url: str,
+        max_requests: int = 30,
+        window_seconds: int = 60,
+        fallback_url: str | None = None,
+    ) -> None:
+        super().__init__(redis_url, fallback_url)
         self.max_requests = max_requests
         self.window_seconds = window_seconds
 
@@ -125,8 +167,8 @@ class SlidingWindowRateLimiter:
         key = f"ratelimit:{scope}:{identifier}"
         member = f"{now}:{uuid.uuid4().hex[:8]}"
 
-        try:
-            pipe = self._redis.pipeline()
+        async def _check(r: aioredis.Redis) -> tuple[bool, int]:
+            pipe = r.pipeline()
             pipe.zremrangebyscore(key, 0, window_start)
             pipe.zcard(key)
             pipe.zadd(key, {member: now})
@@ -134,8 +176,8 @@ class SlidingWindowRateLimiter:
             _, current_count, _, _ = await pipe.execute()
 
             if current_count >= self.max_requests:
-                await self._redis.zrem(key, member)
-                oldest = await self._redis.zrange(key, 0, 0, withscores=True)
+                await r.zrem(key, member)
+                oldest = await r.zrange(key, 0, 0, withscores=True)
                 retry_after = (
                     max(1, int(self.window_seconds - (now - oldest[0][1])))
                     if oldest
@@ -143,17 +185,18 @@ class SlidingWindowRateLimiter:
                 )
                 return False, retry_after
             return True, 0
+
+        try:
+            return await self._with_failover(_check)
         except (RedisError, TimeoutError, OSError):
             return True, 0
-
-    async def close(self) -> None:
-        await self._redis.aclose()
 
 
 @lru_cache
 def get_cache_service() -> RedisCacheService:
     """Return a cached RedisCacheService instance."""
-    return RedisCacheService(get_settings().redis_url)
+    settings = get_settings()
+    return RedisCacheService(settings.redis_url, fallback_url=settings.redis_url_2)
 
 
 @lru_cache
@@ -164,6 +207,7 @@ def get_rate_limiter() -> SlidingWindowRateLimiter:
         settings.redis_url,
         max_requests=settings.rate_limit_requests_per_minute,
         window_seconds=60,
+        fallback_url=settings.redis_url_2,
     )
 
 
@@ -175,6 +219,7 @@ def get_ip_chat_rate_limiter() -> SlidingWindowRateLimiter:
         settings.redis_url,
         max_requests=settings.ip_chat_rate_limit_per_minute,
         window_seconds=60,
+        fallback_url=settings.redis_url_2,
     )
 
 
@@ -186,4 +231,5 @@ def get_ip_upload_rate_limiter() -> SlidingWindowRateLimiter:
         settings.redis_url,
         max_requests=settings.ip_upload_rate_limit_per_hour,
         window_seconds=3600,
+        fallback_url=settings.redis_url_2,
     )
