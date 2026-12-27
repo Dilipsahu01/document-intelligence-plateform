@@ -194,6 +194,7 @@ async def stream_chat(
         search_query = payload.query
 
         try:
+            yield ": ping\n\n"
             if _GREETING_RE.search(payload.query):
                 accumulated = (
                     "Hello! I'm your Document Intelligence Assistant. "

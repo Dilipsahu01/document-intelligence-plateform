@@ -1,29 +1,23 @@
 # Security and Multi-Tenancy
 
-Document Intelligence isolates tenant data at the database, object-storage, and worker-control boundaries.
+Document Intelligence isolates tenant workloads across PostgreSQL, S3-compatible storage, and internal worker endpoints.
 
 ---
 
-## 1. Transaction-Scoped Tenant Context
+## 1. PostgreSQL Row-Level Security (RLS) & `after_begin` Hooks
 
-Every tenant-scoped request in the FastAPI API injects the active tenant identifier at the start of the database transaction using PostgreSQL transaction-local configuration:
+Every tenant-scoped table (`tenants`, `documents`, `document_versions`, `chunks`, `ingestion_jobs`, `conversations`, `messages`, `message_feedback`) enforces RLS policies bound to `current_setting('app.tenant_id', true)::uuid`.
 
-```sql
-SELECT set_config('app.tenant_id', :tid, true);
-```
-
-- **Transaction Local (`is_local = true`):** The `app.tenant_id` setting automatically clears when the transaction commits or rolls back, preventing tenant context leakage across pooled `asyncpg` connections.
-- **Worker Context Switching:** The background worker claims queued jobs via a controlled lookup, then immediately disables bypass mode and binds `set_config('app.tenant_id', :tid, true)` before reading or writing tenant-owned chunks and job records.
+- **Transaction-Local Injection:** `set_tenant_rls` and `set_bypass_rls` in `backend/app/db/session.py` execute `SELECT set_config('app.tenant_id', :tid, true)` and persist the context on `session.info`.
+- **Automatic Multi-Commit Re-Injection:** Because `is_local = true` clears PostgreSQL `set_config` values on `COMMIT` or `ROLLBACK`, `_reapply_rls_on_begin` (`@event.listens_for(Session, "after_begin")`) automatically re-executes `set_config` whenever a new transaction begins on an active `AsyncSession`.
+- **PgBouncer Compatibility:** `create_engine_and_sessionmaker` conditionally sets `connect_args={"statement_cache_size": 0}` when `:6543` or `pgbouncer` is detected in `DATABASE_URL`, preventing prepared-statement collisions in transaction-pooling mode.
 
 ---
 
-## 2. PostgreSQL Row-Level Security (RLS)
+## 2. Storage, Worker Auth & Secret Redaction
 
-All tenant-owned tables (`tenants`, `documents`, `document_versions`, `chunks`, `ingestion_jobs`, `conversations`, `messages`, `message_feedback`) enforce RLS policies keyed on `current_setting('app.tenant_id', true)::uuid`.
-
-| Boundary | Enforcement Mechanism |
+| Boundary | Enforcement Control |
 | :--- | :--- |
-| **Database Queries** | RLS restricts `SELECT`, `INSERT`, `UPDATE`, and `DELETE` operations to rows matching `app.tenant_id`. |
-| **Object Storage (S3)** | Objects are partitioned under `{tenant_id}/{document_id}/v{version}/{filename}` prefixes; cross-tenant key access is never exposed to clients. |
-| **Worker Ingress (`/ingest`)** | Protected by `X-Worker-Secret` verified via constant-time `hmac.compare_digest`; unauthenticated or invalid requests return `401 Unauthorized`. |
-| **Error Redaction** | External HTTP error strings are sanitized via regex (`_sanitize_error`) to strip `?key=`, `?api_key=`, `?token=`, `?secret=`, `?password=`, and `?auth=` query parameters before logging or persisting `error_message`. |
+| **S3 Prefix Isolation** | Objects are stored under `{tenant_id}/{document_id}/v{version}/{filename}` keys; storage keys are never exposed to unauthenticated clients. |
+| **Worker Authentication** | `POST /ingest` validates `X-Worker-Secret` using constant-time `hmac.compare_digest`, rejecting invalid requests with `401 Unauthorized`. |
+| **Error Sanitization** | `_sanitize_error` in `backend/app/worker.py` strips `?key=`, `?api_key=`, `?token=`, `?secret=`, `?password=`, and `?auth=` query parameters before logging or saving `ingestion_jobs.error_message`. |

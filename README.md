@@ -1,6 +1,6 @@
 # Document Intelligence
 
-Document Intelligence is a proprietary, multi-tenant Cloud-Native Hybrid RAG SaaS platform for indexing PDF, DOCX, TXT, and scanned image documents and serving grounded answers with verified page citations. The system separates a synchronous query plane (Next.js 16 on Vercel, FastAPI on Render, Upstash Redis, Supabase PostgreSQL) from a memory-bounded asynchronous ingestion plane (Azure Container Apps, Supabase S3 Storage, Supabase PostgreSQL).
+Document Intelligence (`https://document-intelligence-plateform.vercel.app/`) is a proprietary, multi-tenant Cloud-Native Hybrid RAG SaaS platform authored by Dilip Sahu. The system indexes PDF, DOCX, TXT, and scanned image documents and serves grounded answers with verified page citations by separating a synchronous SSE query plane from a memory-bounded asynchronous ingestion plane.
 
 ---
 
@@ -9,28 +9,28 @@ Document Intelligence is a proprietary, multi-tenant Cloud-Native Hybrid RAG Saa
 ```mermaid
 flowchart LR
     subgraph QueryPlane["Synchronous Query Plane"]
-        UI["Next.js 16 (Vercel)"] -->|"HTTPS / SSE"| API["FastAPI API (Render)"]
-        API -->|"Cache & Rate Limit (Failover)"| Redis["Upstash Redis (Primary -> Fallback)"]
-        API -->|"app.tenant_id RLS + HNSW & GIN"| PG[("Supabase PostgreSQL")]
-        API -->|"Rerank & Grounded Generation"| AI["Cloud Embedding / Reranker / LLM"]
+        UI["Next.js 16 (Vercel)"] -->|"HTTPS / SSE (: ping keepalive)"| API["FastAPI API (Render)"]
+        API -->|"Lua Rate Limit & Tag Cache (Failover)"| Redis["Upstash Redis (REDIS_URL -> REDIS_URL_2)"]
+        API -->|"after_begin RLS + HNSW & GIN"| PG[("Supabase PostgreSQL")]
+        API -->|"Rerank & Grounded Generation"| AI["Cloud Embedding / Jina Reranker / LLM"]
     end
 
     subgraph IngestionPlane["Asynchronous Ingestion Plane"]
-        API -->|"Store Raw Asset"| S3[("Supabase S3 Storage")]
+        API -->|"Put Tenant-Prefixed Object"| S3[("Supabase S3 Storage")]
         API -->|"POST /ingest (X-Worker-Secret)"| Worker["Worker Service (Azure Container Apps, 1 GiB)"]
-        Worker -->|"Stream & Parse / OCR / Vision"| S3
-        Worker -->|"Embed & Upsert Chunks"| PG
+        Worker -->|"Stream Parse / OCR / Vision"| S3
+        Worker -->|"pg_advisory_xact_lock + Upsert Chunks"| PG
     end
 ```
 
 ---
 
-## Core Engineering Capabilities
+## Engineering Highlights
 
-- **Multi-Tenant Isolation:** Transaction-scoped `app.tenant_id` injection via PostgreSQL `set_config(..., true)` enforces Row-Level Security (RLS) across tenant tables, paired with tenant-prefixed S3 object paths.
-- **Single-Round-Trip Hybrid Retrieval:** Combines `pgvector` HNSW dense similarity and PostgreSQL `tsvector` GIN lexical search using Reciprocal Rank Fusion (`k = 60`), followed by cross-encoder reranking and deterministic grounding verification against a `0.25` confidence threshold.
-- **Bounded-Memory Ingestion:** Executes sequential single-concurrency document processing (`1 GiB` RAM ceiling) via authenticated HTTP push (`POST /ingest`), PyMuPDF streaming, OCR/Vision fallback, SHA-256 chunk deduplication, and PostgreSQL startup recovery.
-- **Resilient Caching & Rate Limiting:** Uses sliding-window rate limits and tag-invalidated query caching on Upstash Redis with automatic primary-to-fallback failover (`REDIS_URL` to `REDIS_URL_2`).
+- **Multi-Tenant RLS Isolation:** Injects transaction-local `app.tenant_id` via `set_config(..., true)` and automatically re-applies it on subsequent transactions through SQLAlchemy `after_begin` hooks, paired with conditional `statement_cache_size=0` for PgBouncer compatibility and tenant-prefixed S3 paths.
+- **Hybrid Retrieval & Grounding:** Executes single-round-trip `pgvector` HNSW + PostgreSQL `tsvector` GIN search fused with Reciprocal Rank Fusion (`k = 60`), followed by Jina cross-encoder reranking (`0.25` confidence gate), deterministic citation/numeric verification, and immediate `: ping` SSE keepalive emission.
+- **1 GiB Memory-Bounded Ingestion:** Runs sequential `asyncio.Semaphore(1)` processing with per-page `pymupdf.TOOLS.store_shrink(100)` and `gc.collect()`, `pg_advisory_xact_lock` SHA-256 chunk deduplication, `5m` stale lock recovery via `FOR UPDATE SKIP LOCKED`, and a `60s` `_periodic_recovery_loop`.
+- **Resilient Redis Failover:** Enforces sliding-window rate limits via an atomic `_SLIDING_WINDOW_LUA` script and performs transparent primary-to-fallback switching (`REDIS_URL` to `REDIS_URL_2`) on connection or quota errors.
 
 ---
 
@@ -38,15 +38,13 @@ flowchart LR
 
 | Document | Scope |
 | :--- | :--- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end ingestion/SSE query data flows, HNSW + GIN hybrid search, RRF scoring, reranking, and grounding verification. |
-| [docs/SECURITY_AND_TENANCY.md](docs/SECURITY_AND_TENANCY.md) | Transaction-scoped `app.tenant_id` injection, PostgreSQL RLS policies, worker authentication, and S3 tenant prefix isolation. |
-| [docs/INGESTION_AND_OPS.md](docs/INGESTION_AND_OPS.md) | `1 GiB` memory-bounding strategies, OCR/Vision fallback triggers, SHA-256 chunk reuse, rate limiting, and Redis failover. |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Multi-cloud service topology (Vercel, Render, Azure Container Apps, Supabase, Upstash) and environment variable reference. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end SSE query (`: ping`, HNSW + GIN RRF, Jina reranker, guardrails) and HTTP-push ingestion pipelines. |
+| [docs/SECURITY_AND_TENANCY.md](docs/SECURITY_AND_TENANCY.md) | `app.tenant_id` RLS policies, SQLAlchemy `after_begin` re-injection, PgBouncer `statement_cache_size=0`, and S3 isolation. |
+| [docs/INGESTION_AND_RESILIENCE.md](docs/INGESTION_AND_RESILIENCE.md) | `1 GiB` memory bounds, `pg_advisory_xact_lock` deduplication, `60s` recovery sweeps, and atomic Redis Lua failover. |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Vercel, Render, Azure Container Apps, Supabase, and Upstash topology and environment variable reference. |
 
 ---
 
-## Copyright & Proprietary License
+## Proprietary Copyright Notice
 
-Copyright (c) 2026 Dilip Sahu. **All Rights Reserved.**
-
-This repository and all contained source code, configurations, and documentation are proprietary and confidential. Unauthorized copying, modification, distribution, or commercial use is strictly prohibited without prior written permission from the copyright holder. Refer to [LICENSE](LICENSE) for full terms.
+Copyright © 2026 Dilip Sahu. All Rights Reserved. Unauthorized copying, modification, distribution, or commercial use of this software and its documentation is strictly prohibited.
