@@ -418,11 +418,14 @@ export default function ChatSection() {
 
   return (
     <div className="flex flex-col h-[72dvh] min-h-[420px] max-h-[620px] lg:h-[75dvh] lg:max-h-[620px] bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm">
-      <div className="px-4 sm:px-6 py-3 bg-zinc-50 border-b border-zinc-200 flex flex-wrap justify-between items-center gap-2.5 sm:gap-3">
-        <span className="text-xs font-bold text-zinc-500 uppercase tracking-wider">
+      <div className="px-4 sm:px-6 py-3 bg-zinc-50 border-b border-zinc-200 flex flex-wrap sm:flex-nowrap justify-between items-center gap-2.5 sm:gap-3">
+        <span
+          className="min-w-0 flex-1 truncate text-xs font-bold text-zinc-500 uppercase tracking-wider"
+          title={`Grounded RAG Chat${stage ? ` · ${stage}...` : ""}`}
+        >
           Grounded RAG Chat {stage ? `· ${stage}...` : ""}
         </span>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 w-full sm:w-auto shrink-0 justify-between sm:justify-end">
           {providers.length > 0 && (
             <select
               aria-label="LLM Provider"
