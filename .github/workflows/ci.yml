@@ -167,13 +167,11 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Azure Login
-        if: ${{ secrets.AZURE_CREDENTIALS != '' }}
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Deploy worker to Azure Container Apps
-        if: ${{ secrets.AZURE_CREDENTIALS != '' }}
         run: |
           az containerapp update \
             --name docintel-worker \
