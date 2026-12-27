@@ -7,6 +7,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
@@ -24,11 +26,27 @@ async def lifespan(app: FastAPI):
     await close_http_clients()
 
 
+class _NonSSEGZipMiddleware:
+    """Apply GZip (>1 KB) to REST JSON routes while leaving SSE /stream unbuffered."""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 1000) -> None:
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not scope.get("path", "").endswith("/stream"):
+            await self.gzip(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(
     title="Document Intelligence Platform API",
     version="2.3.1",
     lifespan=lifespan,
 )
+
+app.add_middleware(_NonSSEGZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,
