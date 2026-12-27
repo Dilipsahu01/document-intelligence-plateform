@@ -55,6 +55,19 @@ def _get_worker_version() -> str:
         return "unknown"
 
 
+_SECRET_QUERY_RE = re.compile(
+    r"([?&](?:key|api_key|token|secret|password|auth)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_error(exc: Exception | None) -> str:
+    """Redact API keys/tokens from URLs before logging or persisting error messages."""
+    if exc is None:
+        return "Unknown error"
+    return _SECRET_QUERY_RE.sub(r"\1[REDACTED]", str(exc))
+
+
 async def _set_job_status(
     session: AsyncSession,
     job: IngestionJob,
@@ -269,7 +282,7 @@ async def process_ingestion_job(ctx: dict, job_id_str: str) -> str:
                         job_id,
                         attempt_idx + 1,
                         max_attempts,
-                        exc,
+                        _sanitize_error(exc),
                         delay,
                     )
                     job.attempt_count += 1
@@ -289,10 +302,10 @@ async def process_ingestion_job(ctx: dict, job_id_str: str) -> str:
             err_msg = (
                 "Large File : Please upload a smaller PDF or upgrade plan for high usage."
                 if isinstance(last_exc, MemoryError)
-                else f"Unable to process this file: {str(last_exc)[:240]}"
+                else f"Unable to process this file: {_sanitize_error(last_exc)[:240]}"
             )
             await _set_job_status(session, job, "failed", error_message=err_msg)
-        return f"failed: {last_exc}"
+        return f"failed: {_sanitize_error(last_exc)}"
 
 
 async def _recover_queued_jobs(queue: asyncio.Queue[str]) -> int:

@@ -465,9 +465,13 @@ async def _parse_pdf(
                     vision_pix = page.get_pixmap(dpi=150 if low_memory_mode else 200)
                     vision_png = vision_pix.tobytes("png")
                     vision_pix = None
-                    vision_text = await llm_provider.extract_image_text(
-                        vision_png, mime_type="image/png", prompt=_VISION_OCR_PROMPT
-                    )
+                    try:
+                        vision_text = await llm_provider.extract_image_text(
+                            vision_png, mime_type="image/png", prompt=_VISION_OCR_PROMPT
+                        )
+                    except Exception:
+                        # Fall back to extracted native text when Vision API is unavailable/rejected
+                        vision_text = ""
                     if vision_text.strip():
                         used_ocr = True
                         replaced_by_vision = True
