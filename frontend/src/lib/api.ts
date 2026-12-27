@@ -3,6 +3,7 @@
 // or distribution of this file, via any medium, is strictly prohibited.
 
 import axios from "axios";
+import { consumeTurnstileToken } from "@/lib/turnstile";
 import type {
   CitationItem,
   DocumentItem,
@@ -67,8 +68,15 @@ export async function uploadDocument(
   if (documentId) {
     formData.append("document_id", documentId);
   }
+  const turnstileToken = await consumeTurnstileToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "multipart/form-data",
+  };
+  if (turnstileToken) {
+    headers["X-Turnstile-Token"] = turnstileToken;
+  }
   const response = await api.post("/api/documents/upload", formData, {
-    headers: { "Content-Type": "multipart/form-data" },
+    headers,
   });
   return response.data;
 }
@@ -200,9 +208,13 @@ export async function streamChat(
   strictDocOnly: boolean = false
 ): Promise<void> {
   const accessCode = getStoredAccessCode();
+  const turnstileToken = await consumeTurnstileToken();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (accessCode) {
     headers["X-Access-Code"] = accessCode;
+  }
+  if (turnstileToken) {
+    headers["X-Turnstile-Token"] = turnstileToken;
   }
 
   const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {

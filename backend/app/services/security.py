@@ -5,8 +5,11 @@
 """Client IP extraction and invite access-code verification helpers."""
 
 from fastapi import Header, HTTPException, Request, status
+import httpx
 
 from app.config import get_settings
+
+_TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 
 def get_client_ip(request: Request) -> str:
@@ -45,4 +48,41 @@ async def require_access_code(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Valid access code required.",
+        )
+
+
+async def require_turnstile(
+    request: Request,
+    x_turnstile_token: str | None = Header(None, alias="X-Turnstile-Token"),
+) -> None:
+    """Verify Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured."""
+    secret = get_settings().turnstile_secret_key.strip()
+    if not secret:
+        return
+    if not x_turnstile_token or not x_turnstile_token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Human verification required. Please refresh and try again.",
+        )
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.post(
+                _TURNSTILE_VERIFY_URL,
+                data={
+                    "secret": secret,
+                    "response": x_turnstile_token.strip(),
+                    "remoteip": get_client_ip(request),
+                },
+            )
+        result = resp.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Bot verification service unavailable. Please try again.",
+        ) from exc
+
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bot verification failed. Please refresh and try again.",
         )

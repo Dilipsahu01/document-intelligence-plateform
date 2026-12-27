@@ -25,7 +25,7 @@ from app.services.cache import (
     get_ip_chat_rate_limiter,
     get_rate_limiter,
 )
-from app.services.security import get_client_ip, require_access_code
+from app.services.security import get_client_ip, require_access_code, require_turnstile
 from app.services.chat import (
     build_general_knowledge_messages,
     build_rag_messages,
@@ -95,7 +95,7 @@ def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
-@router.post("/stream", dependencies=[Depends(require_access_code)])
+@router.post("/stream", dependencies=[Depends(require_access_code), Depends(require_turnstile)])
 async def stream_chat(
     payload: ChatStreamRequest,
     request: Request,
