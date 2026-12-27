@@ -22,9 +22,6 @@ async def lifespan(app: FastAPI):
     """Manage application lifecycle resources."""
     yield
     await close_http_clients()
-    arq_pool = getattr(app.state, "arq_pool", None)
-    if arq_pool is not None:
-        await arq_pool.aclose()
 
 
 app = FastAPI(

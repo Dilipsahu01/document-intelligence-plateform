@@ -62,8 +62,10 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       S3_BUCKET_NAME: documents
       S3_REGION: us-east-1
+      PORT: "8001"
       IP_UPLOAD_RATE_LIMIT_PER_HOUR: "1000"
       IP_CHAT_RATE_LIMIT_PER_MINUTE: "1000"
+      WORKER_URL: http://worker:8001
     ports:
       - "8000:8000"
     depends_on:
@@ -89,6 +91,7 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
       S3_BUCKET_NAME: documents
       S3_REGION: us-east-1
+      PORT: "8001"
     depends_on:
       postgres:
         condition: service_healthy

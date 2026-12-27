@@ -7,10 +7,11 @@ This document maps the high-level architecture described in [README.md](README.m
 ## 1. Ingestion, Workers & Memory Guards
 
 - **Worker Entrypoint (`backend/app/worker.py`):**
-  - `process_ingestion_job`: Executes the ingestion state machine (`queued` → `parsing` → `ocr` → `chunking` → `embedding` → `indexed` / `failed`).
-  - `WorkerSettings`: Configured with `max_jobs = 1`, `max_tries = 2`, and `job_timeout = 300`.
-  - Transient errors trigger exponential backoff via `Retry(defer=min(30 * job_try, 120))`. Permanent errors (`MemoryError`, `ValueError`) or exhausted retries push a JSON payload to the Redis dead-letter list `arq:dlq`.
-  - `_sweep_orphaned_jobs`: Marks jobs stuck in non-terminal states for over 15 minutes as `failed` on startup.
+  - FastAPI worker service (`app`) exposing `GET /health` (zero DB/Redis queries) and `POST /ingest` (authenticated via `X-Worker-Secret` using `hmac.compare_digest`).
+  - `lifespan`: Resets stale processing jobs (`> 15 min`) back to `'queued'`, recovers all queued `IngestionJob` rows on boot, and runs a single sequential consumer (`asyncio.Semaphore(1)` + `gc.collect()`).
+  - `process_ingestion_job`: Executes an atomic `UPDATE ingestion_jobs ... WHERE status = 'queued' RETURNING id` claim, then runs parsing/OCR/chunking/embedding with up to 2 in-process retries (`5s`, `15s` backoff) for transient errors.
+- **API Push (`backend/app/api/documents.py`):**
+  - `_push_job_to_worker`: Fires a non-blocking `POST {WORKER_URL}/ingest` (`timeout=5.0`, `X-Worker-Secret`) after committing the `queued` job; failures log a warning without failing the `202` upload.
 - **Document Parsing & Memory Budgeting (`backend/app/services/ingestion/parser.py`):**
   - `_get_container_memory_limit_mb`: Reads `/sys/fs/cgroup/memory.max` (cgroups v2), `/sys/fs/cgroup/memory/memory.limit_in_bytes` (cgroups v1), or `/proc/meminfo`.
   - `_enforce_memory_budget`: Checks `/proc/self/status` `VmRSS` before each PDF page and aborts cleanly with `MemoryError` at 80% of container memory (`_MEMORY_RESERVE_RATIO = 0.20`).

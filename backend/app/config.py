@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     # App & Security
     environment: str = "development"
     cors_origins: str = "http://localhost:3000"
+    worker_url: str = "http://localhost:8001"
+    worker_secret: str = ""
     rate_limit_requests_per_minute: int = 30
     ip_chat_rate_limit_per_minute: int = 15
     ip_upload_rate_limit_per_hour: int = 5

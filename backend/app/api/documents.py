@@ -4,9 +4,8 @@
 
 """Document upload, listing, and ingestion job status endpoints."""
 
+import logging
 import uuid
-from arq.connections import ArqRedis, RedisSettings, create_pool
-from redis.exceptions import RedisError
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
@@ -14,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings, normalize_redis_dsn
+from app.config import get_settings
 from app.db.models import Document, DocumentVersion, IngestionJob, Tenant
 from app.db.session import get_db, set_tenant_rls
 from app.services.cache import (
@@ -25,9 +24,11 @@ from app.services.cache import (
 )
 from app.services.deletion import hard_delete_document
 from app.services.ingestion.validator import FileValidationError, validate_upload
+from app.services.providers.http_pool import get_http_client
 from app.services.security import get_client_ip, require_access_code
 from app.services.storage import ObjectStorageService, get_storage_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 
@@ -60,29 +61,35 @@ async def resolve_tenant(
     return tenant
 
 
-async def _get_arq_pool(request: Request, dsn: str | None = None, attr: str = "arq_pool") -> ArqRedis:
-    pool = getattr(request.app.state, attr, None)
-    if pool is None:
-        target_dsn = normalize_redis_dsn(dsn or get_settings().redis_url)
-        pool = await create_pool(RedisSettings.from_dsn(target_dsn))
-        setattr(request.app.state, attr, pool)
-    return pool
-
-
-async def _enqueue_ingestion_job(request: Request, job_id: str) -> None:
-    """Enqueue an ingestion job on primary Redis, failing over to REDIS_URL_2 on error."""
+async def _push_job_to_worker(job_id: str, document_id: str) -> None:
+    """Fire-and-forget HTTP push to docintel-worker; Postgres startup recovery handles missed pushes."""
     settings = get_settings()
-    primary = normalize_redis_dsn(settings.redis_url)
-    fallback = normalize_redis_dsn(settings.redis_url_2)
+    worker_url = settings.worker_url.strip().rstrip("/")
+    if not worker_url:
+        return
+    headers = {"Content-Type": "application/json"}
+    if settings.worker_secret:
+        headers["X-Worker-Secret"] = settings.worker_secret
     try:
-        pool = await _get_arq_pool(request, primary, "arq_pool")
-        await pool.enqueue_job("process_ingestion_job", job_id)
-    except (RedisError, TimeoutError, OSError):
-        if not fallback:
-            raise
-        request.app.state.arq_pool = None
-        fallback_pool = await _get_arq_pool(request, fallback, "arq_pool_2")
-        await fallback_pool.enqueue_job("process_ingestion_job", job_id)
+        client = get_http_client()
+        resp = await client.post(
+            f"{worker_url}/ingest",
+            json={"job_id": job_id, "document_id": document_id},
+            headers=headers,
+            timeout=5.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning(
+                "Worker push returned HTTP %s for job %s (recoverable via startup sweep)",
+                resp.status_code,
+                job_id,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Worker push failed for job %s (%s); job remains queued in Postgres",
+            job_id,
+            exc,
+        )
 
 
 @router.post(
@@ -235,7 +242,7 @@ async def upload_document(
     session.add(job)
     await session.commit()
 
-    await _enqueue_ingestion_job(request, str(job.id))
+    await _push_job_to_worker(str(job.id), str(doc.id))
 
     return {
         "deduplicated": False,

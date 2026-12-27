@@ -57,6 +57,10 @@ services:
         value: "0.25"
       - key: CORS_ORIGINS
         sync: false
+      - key: WORKER_URL
+        sync: false
+      - key: WORKER_SECRET
+        sync: false
 
   - type: web
     name: docintel-worker
@@ -68,6 +72,8 @@ services:
     envVars:
       - key: PORT
         value: "8001"
+      - key: WORKER_SECRET
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL

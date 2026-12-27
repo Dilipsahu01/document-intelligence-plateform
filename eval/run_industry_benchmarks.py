@@ -504,18 +504,7 @@ async def _ingest_benchmark_files(
             "llm_provider": llm,
             "cache_service": cache,
         }
-        from arq.worker import Retry
-
-        for attempt in range(1, 3):
-            ctx["job_try"] = attempt
-            try:
-                status_str = await process_ingestion_job(ctx, job_id_str)
-                break
-            except Retry as exc:
-                delay = exc.defer_score / 1000.0 if exc.defer_score else 10.0
-                await asyncio.sleep(min(max(delay, 2.0), 30.0))
-        else:
-            status_str = "failed"
+        status_str = await process_ingestion_job(ctx, job_id_str)
         print(f"  Ingested {file_path.name}: {status_str}")
         file_to_doc_id[file_path] = doc_id_str
 
