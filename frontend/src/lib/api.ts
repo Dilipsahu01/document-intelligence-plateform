@@ -20,6 +20,20 @@ export const api = axios.create({
 });
 
 const ACCESS_CODE_STORAGE_KEY = "docintel_access_code";
+const WORKSPACE_ID_STORAGE_KEY = "docintel_workspace_id";
+
+export function getOrCreateWorkspaceId(): string {
+  if (typeof window === "undefined") return "";
+  let id = localStorage.getItem(WORKSPACE_ID_STORAGE_KEY) || "";
+  if (!id) {
+    id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}-4000-8000-${Math.random().toString(16).slice(2, 14)}`;
+    localStorage.setItem(WORKSPACE_ID_STORAGE_KEY, id);
+  }
+  return id;
+}
 
 export function getStoredAccessCode(): string {
   if (typeof window === "undefined") return "";
@@ -37,6 +51,10 @@ export function setStoredAccessCode(code: string): void {
 }
 
 api.interceptors.request.use((config) => {
+  const workspaceId = getOrCreateWorkspaceId();
+  if (workspaceId) {
+    config.headers.set("X-Tenant-ID", workspaceId);
+  }
   const code = getStoredAccessCode();
   if (code) {
     config.headers.set("X-Access-Code", code);
@@ -207,9 +225,13 @@ export async function streamChat(
   llmProvider?: string,
   strictDocOnly: boolean = false
 ): Promise<void> {
+  const workspaceId = getOrCreateWorkspaceId();
   const accessCode = getStoredAccessCode();
   const humanToken = getHumanToken();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (workspaceId) {
+    headers["X-Tenant-ID"] = workspaceId;
+  }
   if (accessCode) {
     headers["X-Access-Code"] = accessCode;
   }
