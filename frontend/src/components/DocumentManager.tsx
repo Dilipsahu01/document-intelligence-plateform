@@ -37,6 +37,7 @@ export default function DocumentManager() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [showAllDocs, setShowAllDocs] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refreshDocuments = async () => {
@@ -64,12 +65,21 @@ export default function DocumentManager() {
       for (const jobId of pendingJobIds) {
         try {
           const updated = await getJobStatus(jobId);
-          setActiveJobs((prev) => ({
-            ...prev,
-            [jobId]: { ...updated, filename: prev[jobId]?.filename },
-          }));
-          if (updated.status === "indexed" || updated.status === "failed") {
+          if (updated.status === "indexed") {
+            setActiveJobs((prev) => {
+              const next = { ...prev };
+              delete next[jobId];
+              return next;
+            });
             await refreshDocuments();
+          } else {
+            setActiveJobs((prev) => ({
+              ...prev,
+              [jobId]: { ...updated, filename: prev[jobId]?.filename },
+            }));
+            if (updated.status === "failed") {
+              await refreshDocuments();
+            }
           }
         } catch {
           // Ignore transient polling error
@@ -198,13 +208,15 @@ export default function DocumentManager() {
         </div>
       )}
 
-      {/* Active Ingestion Jobs */}
-      {Object.values(activeJobs).length > 0 && (
+      {/* Active Ingestion Jobs (hide completed indexed jobs) */}
+      {Object.values(activeJobs).filter((j) => j.status !== "indexed").length > 0 && (
         <div className="space-y-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
             Ingestion Pipeline
           </h3>
-          {Object.values(activeJobs).map((job) => (
+          {Object.values(activeJobs)
+            .filter((j) => j.status !== "indexed")
+            .map((job) => (
             <div
               key={job.job_id}
               className="px-4 py-2.5 bg-white border border-zinc-200 rounded-xl text-xs space-y-1"
@@ -244,9 +256,20 @@ export default function DocumentManager() {
       {/* Document List */}
       <div className="space-y-3">
         <div className="flex justify-between items-center">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
-            Indexed Documents ({documents.length})
-          </h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              Indexed Documents ({documents.length})
+            </h3>
+            {documents.length > 2 && (
+              <button
+                type="button"
+                onClick={() => setShowAllDocs((prev) => !prev)}
+                className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600 transition-colors"
+              >
+                {showAllDocs ? "Show less" : `+${documents.length - 2} more`}
+              </button>
+            )}
+          </div>
           <button
             onClick={refreshDocuments}
             className="text-xs text-blue-600 hover:underline font-medium"
@@ -260,7 +283,7 @@ export default function DocumentManager() {
             No documents uploaded yet. Drop a PDF, DOCX, TXT, or PNG above to get started.
           </div>
         ) : (
-          documents.map((doc) => (
+          (showAllDocs ? documents : documents.slice(0, 2)).map((doc) => (
             <div
               key={doc.id}
               className="p-3.5 sm:p-4 bg-white border border-zinc-200 rounded-xl space-y-3"
