@@ -178,7 +178,8 @@ class GeminiLLMProvider(LLMProvider):
         system_instruction, contents = self._to_gemini_contents(messages)
         gen_config: dict = {"temperature": temperature, "maxOutputTokens": max_tokens}
         if "2.5" in target_model:
-            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+            gen_config["thinkingConfig"] = {"thinkingBudget": 256}
+            gen_config["maxOutputTokens"] = max_tokens + 256
         payload: dict = {
             "contents": contents,
             "generationConfig": gen_config,
@@ -211,7 +212,8 @@ class GeminiLLMProvider(LLMProvider):
         system_instruction, contents = self._to_gemini_contents(messages)
         gen_config: dict = {"temperature": temperature, "maxOutputTokens": max_tokens}
         if "2.5" in target_model:
-            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+            gen_config["thinkingConfig"] = {"thinkingBudget": 256}
+            gen_config["maxOutputTokens"] = max_tokens + 256
         payload: dict = {
             "contents": contents,
             "generationConfig": gen_config,
