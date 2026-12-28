@@ -412,21 +412,18 @@ def get_provider_status() -> list[dict]:
             "label": "DocIntel Base",
             "configured": bool(resolve_provider_key("gemini")),
             "is_default": default == "gemini",
-            "model": DEFAULT_MODELS["gemini"]["main"],
         },
         {
             "id": "groq",
             "label": "DocIntel Pro",
             "configured": bool(resolve_provider_key("groq")),
             "is_default": default == "groq",
-            "model": DEFAULT_MODELS["groq"]["main"],
         },
         {
             "id": "anthropic",
             "label": "DocIntel Max",
             "configured": bool(resolve_provider_key("anthropic")),
             "is_default": default == "anthropic",
-            "model": DEFAULT_MODELS["anthropic"]["main"],
         },
     ]
 

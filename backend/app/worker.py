@@ -16,6 +16,7 @@ import re
 import uuid
 
 from fastapi import FastAPI, Header, HTTPException, status
+import httpx
 from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -304,11 +305,15 @@ async def process_ingestion_job(ctx: dict, job_id_str: str) -> str:
         if version:
             version.status = "failed"
         if job:
-            err_msg = (
-                "Large File : Please upload a smaller PDF or upgrade plan for high usage."
-                if isinstance(last_exc, MemoryError)
-                else f"Unable to process this file: {_sanitize_error(last_exc)[:240]}"
-            )
+            logger.error("Ingestion job %s failed permanently: %s", job_id, _sanitize_error(last_exc))
+            if isinstance(last_exc, MemoryError):
+                err_msg = "Large File : Please upload a smaller PDF or upgrade plan for high usage."
+            elif isinstance(last_exc, ValueError):
+                err_msg = "No readable text could be extracted from this file."
+            elif isinstance(last_exc, (httpx.HTTPStatusError, httpx.TimeoutException, TimeoutError)):
+                err_msg = "Service is temporarily busy. Please try re-uploading in a moment."
+            else:
+                err_msg = "Unable to process this file automatically. Please try re-uploading a cleaner copy."
             await _set_job_status(session, job, "failed", error_message=err_msg)
         return f"failed: {_sanitize_error(last_exc)}"
 

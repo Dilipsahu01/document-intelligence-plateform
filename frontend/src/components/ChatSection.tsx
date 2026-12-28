@@ -439,8 +439,12 @@ export default function ChatSection() {
             });
           },
           onError: (detail, retryAfter) => {
+            const safeMsg =
+              !detail || /https?:\/\/|status code|client error|server error/i.test(detail)
+                ? "Service is temporarily busy. Please try again in a moment."
+                : detail;
             setErrorBanner(
-              retryAfter ? `${detail} (Retry in ${retryAfter}s)` : detail
+              retryAfter ? `${safeMsg} (Retry in ${retryAfter}s)` : safeMsg
             );
           },
         },
