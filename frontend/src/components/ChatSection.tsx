@@ -248,6 +248,13 @@ export default function ChatSection() {
 
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isStreaming) {
+      inputRef.current?.focus();
+    }
+  }, [isStreaming]);
 
   const loadHistoryPage = async (offset = 0) => {
     if (loadingHistory) return;
@@ -426,22 +433,6 @@ export default function ChatSection() {
           Grounded RAG Chat {stage ? `· ${stage}...` : ""}
         </span>
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 w-full sm:w-auto shrink-0 justify-between sm:justify-end">
-          {providers.length > 0 && (
-            <select
-              aria-label="LLM Provider"
-              value={selectedProvider}
-              onChange={(e) => setSelectedProvider(e.target.value)}
-              disabled={isStreaming}
-              className="max-w-full min-w-0 truncate text-xs bg-white border border-zinc-300 rounded-lg px-2.5 py-1 text-zinc-700 outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {providers.map((p) => (
-                <option key={p.id} value={p.id} disabled={!p.configured}>
-                  {p.label}
-                  {!p.configured ? " (No API Key)" : ""}
-                </option>
-              ))}
-            </select>
-          )}
           <div className="relative">
             <button
               type="button"
@@ -726,17 +717,48 @@ export default function ChatSection() {
         }}
         className="p-3 sm:p-4 bg-white border-t border-zinc-200 space-y-2.5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-zinc-500">
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={strictDocOnly}
-              onChange={(e) => setStrictDocOnly(e.target.checked)}
-              disabled={isStreaming}
-              className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span className="font-medium text-zinc-700">Strict Doc-Only Mode</span>
-          </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={strictDocOnly}
+                onChange={(e) => setStrictDocOnly(e.target.checked)}
+                disabled={isStreaming}
+                className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="font-medium text-zinc-700">Strict Doc-Only Mode</span>
+            </label>
+            {providers.length > 0 && (
+              <div className="relative inline-flex items-center">
+                <select
+                  aria-label="LLM Provider"
+                  value={selectedProvider}
+                  onChange={(e) => setSelectedProvider(e.target.value)}
+                  disabled={isStreaming}
+                  className="appearance-none bg-transparent hover:bg-zinc-100 text-zinc-600 font-medium text-xs pl-2 pr-6 py-1 rounded-lg cursor-pointer outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 transition-colors"
+                >
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.configured}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <svg
+                  className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-1.5"
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path
+                    fillRule="evenodd"
+                    d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              </div>
+            )}
+          </div>
           <span className="text-[11px] text-zinc-400">
             {strictDocOnly
               ? "Abstains if evidence is below threshold"
@@ -745,6 +767,7 @@ export default function ChatSection() {
         </div>
         <div className="flex gap-2">
           <input
+            ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
