@@ -117,11 +117,12 @@ export default function DocumentManager() {
       }
       await refreshDocuments();
     } catch (err: unknown) {
-      const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string };
+      const axiosErr = err as { response?: { data?: { detail?: string } } };
+      const detail = axiosErr?.response?.data?.detail;
       const msg =
-        axiosErr?.response?.data?.detail ||
-        axiosErr?.message ||
-        "Upload failed.";
+        detail && !/https?:\/\/|status code|client error|server error/i.test(detail)
+          ? detail
+          : "Upload failed. Please try again in a moment.";
       setUploadError(msg);
     } finally {
       setIsUploading(false);

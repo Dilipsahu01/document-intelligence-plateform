@@ -5,6 +5,7 @@
 """SSE streaming chat endpoint with confidence gate, grounding check, and feedback loop."""
 
 import json
+import logging
 import re
 import uuid
 import httpx
@@ -46,7 +47,17 @@ from app.services.rag.grounding_verifier import verify_answer_grounding
 from app.services.rag.guardrails import retrieve_with_confidence_gate
 from app.services.retrieval import RetrievedChunk
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+
+def _user_friendly_chat_error(exc: Exception) -> str:
+    """Return a safe, non-technical error message without exposing upstream URLs or providers."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return "Service is temporarily busy. Please try again in a moment."
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "Request timed out. Please try again."
+    return "Unable to complete your request right now. Please try again in a moment."
 
 
 class ChatStreamRequest(BaseModel):
@@ -372,8 +383,12 @@ async def stream_chat(
                 msg = f"Upstream provider '{selected_provider}' returned HTTP {code}."
             yield _sse_event("error", {"detail": msg, "trace_id": trace_id})
         except Exception as exc:
+            logger.exception("Chat stream error (trace_id=%s)", trace_id)
             final_status = "error"
-            yield _sse_event("error", {"detail": str(exc), "trace_id": trace_id})
+            yield _sse_event(
+                "error",
+                {"detail": _user_friendly_chat_error(exc), "trace_id": trace_id},
+            )
         finally:
             assistant_msg = Message(
                 conversation_id=convo.id,
