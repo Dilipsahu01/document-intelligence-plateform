@@ -5,6 +5,8 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import {
   getConversationMessages,
   listConversations,
@@ -63,17 +65,50 @@ const FEEDBACK_REASONS = [
   { code: "outdated", label: "Outdated" },
 ];
 
+function renderKatex(tex: string, displayMode: boolean): string {
+  return katex.renderToString(tex.trim(), {
+    displayMode,
+    throwOnError: false,
+    strict: false,
+    output: "htmlAndMathml",
+  });
+}
+
 function renderInlineTokens(
   text: string,
   byLabel: Map<string, { citation: CitationItem; num: number }>,
   onSelect: (c: CitationItem) => void,
   keyPrefix: string
 ): React.ReactNode {
-  const tokenRegex = /(\[chunk_[^\]]+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+  const tokenRegex =
+    /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[chunk_[^\]]+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
+    if (part.startsWith("$$") && part.endsWith("$$") && part.length > 4) {
+      const tex = part.slice(2, -2);
+      return (
+        <span
+          key={key}
+          className="block my-1.5 overflow-x-auto"
+          dangerouslySetInnerHTML={{ __html: renderKatex(tex, true) }}
+        />
+      );
+    }
+    if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+      const tex = part.slice(1, -1);
+      // Avoid treating currency prices like "$4.2M ... $9.9M" as inline LaTeX
+      const looksLikeCurrency = /^\s*\d/.test(tex) && !/[\\^_{}=]/.test(tex);
+      if (!looksLikeCurrency) {
+        return (
+          <span
+            key={key}
+            dangerouslySetInnerHTML={{ __html: renderKatex(tex, false) }}
+          />
+        );
+      }
+    }
     if (part.startsWith("[chunk_")) {
       const matches = Array.from(part.matchAll(/chunk_(\d+)/g));
       if (matches.length === 0) return <React.Fragment key={key}>{part}</React.Fragment>;
