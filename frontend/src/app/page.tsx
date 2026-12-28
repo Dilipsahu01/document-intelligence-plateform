@@ -43,7 +43,7 @@ export default function HomePage() {
               </a>
               <span className="text-zinc-300">|</span>
               <a
-                href="https://dilipsahu01.github.io/Dilip_Sahu_SDE.pdf"
+                href="https://dilipsahu01.github.io/Dilip_Sahu_CV.pdf"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-medium hover:text-blue-600 transition-colors"
