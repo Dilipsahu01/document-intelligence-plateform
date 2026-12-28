@@ -176,9 +176,12 @@ class GeminiLLMProvider(LLMProvider):
     ) -> str:
         target_model = model or self.model
         system_instruction, contents = self._to_gemini_contents(messages)
+        gen_config: dict = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        if "2.5" in target_model:
+            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
         payload: dict = {
             "contents": contents,
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            "generationConfig": gen_config,
         }
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
@@ -206,9 +209,12 @@ class GeminiLLMProvider(LLMProvider):
     ) -> AsyncIterator[str]:
         target_model = model or self.model
         system_instruction, contents = self._to_gemini_contents(messages)
+        gen_config: dict = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        if "2.5" in target_model:
+            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
         payload: dict = {
             "contents": contents,
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            "generationConfig": gen_config,
         }
         if system_instruction:
             payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
