@@ -70,7 +70,7 @@ function renderKatex(tex: string, displayMode: boolean): string {
     displayMode,
     throwOnError: false,
     strict: false,
-    output: "htmlAndMathml",
+    output: "html",
   });
 }
 
@@ -81,7 +81,7 @@ function renderInlineTokens(
   keyPrefix: string
 ): React.ReactNode {
   const tokenRegex =
-    /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[chunk_[^\]]+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+    /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[chunk_[^\]]+\]|\[\s*\d+(?:\s*,\s*\d+)*\s*\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -109,28 +109,29 @@ function renderInlineTokens(
         );
       }
     }
-    if (part.startsWith("[chunk_")) {
-      const matches = Array.from(part.matchAll(/chunk_(\d+)/g));
-      if (matches.length === 0) return <React.Fragment key={key}>{part}</React.Fragment>;
+    if (part.startsWith("[chunk_") || /^\[\s*\d+(?:\s*,\s*\d+)*\s*\]$/.test(part)) {
+      const matches = part.startsWith("[chunk_")
+        ? Array.from(part.matchAll(/chunk_(\d+)/g))
+        : Array.from(part.matchAll(/(\d+)/g));
+      const entries = matches
+        .map((m) => byLabel.get(`chunk_${m[1]}`))
+        .filter((e): e is { citation: CitationItem; num: number } => Boolean(e));
+      if (entries.length === 0) return <React.Fragment key={key}>{part}</React.Fragment>;
       return (
         <span key={key} className="inline whitespace-nowrap mx-0.5">
-          {matches.map((m, mIdx) => {
-            const entry = byLabel.get(`chunk_${m[1]}`);
-            if (!entry) return null;
-            return (
-              <button
-                key={`${key}-c${mIdx}`}
-                type="button"
-                onClick={() => onSelect(entry.citation)}
-                title={`${entry.citation.filename}${
-                  entry.citation.page_number ? ` p.${entry.citation.page_number}` : ""
-                }`}
-                className="text-[10px] leading-none font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded px-1 py-0.5 mx-0.5 align-super transition-colors"
-              >
-                {entry.num}
-              </button>
-            );
-          })}
+          {entries.map((entry, mIdx) => (
+            <button
+              key={`${key}-c${mIdx}`}
+              type="button"
+              onClick={() => onSelect(entry.citation)}
+              title={`${entry.citation.filename}${
+                entry.citation.page_number ? ` p.${entry.citation.page_number}` : ""
+              }`}
+              className="text-[10px] leading-none font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded px-1 py-0.5 mx-0.5 align-super transition-colors"
+            >
+              {entry.num}
+            </button>
+          ))}
         </span>
       );
     }

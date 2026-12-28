@@ -22,6 +22,7 @@ def _current_time_context() -> str:
     )
 
 _CITATION_GROUP_PATTERN = re.compile(r"\[chunk_[^\]]+\]")
+_NUMERIC_CITATION_GROUP_PATTERN = re.compile(r"\[(\s*\d+(?:\s*,\s*\d+)*\s*)\]")
 _CHUNK_INDEX_PATTERN = re.compile(r"chunk_(\d+)")
 _MD_IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
@@ -164,28 +165,35 @@ def validate_citations(
     answer_text: str,
     chunks: list[RetrievedChunk],
 ) -> list[dict]:
-    """Extract and server-side validate [chunk_N] references against retrieved chunks."""
+    """Extract and server-side validate [chunk_N] (and bare [N, M] fallback) references."""
     seen: set[int] = set()
     citations: list[dict] = []
 
+    def _add_idx(idx: int) -> None:
+        if idx in seen or idx < 0 or idx >= len(chunks):
+            return
+        seen.add(idx)
+        chunk = chunks[idx]
+        citations.append(
+            {
+                "label": f"chunk_{idx}",
+                "chunk_id": chunk.chunk_id,
+                "document_id": chunk.document_id,
+                "document_version_id": chunk.document_version_id,
+                "document_title": chunk.document_title,
+                "filename": chunk.filename,
+                "page_number": chunk.page_number,
+                "rerank_score": chunk.rerank_score,
+                "quote": chunk.content[:320],
+            }
+        )
+
     for group in _CITATION_GROUP_PATTERN.finditer(answer_text):
         for match in _CHUNK_INDEX_PATTERN.finditer(group.group(0)):
-            idx = int(match.group(1))
-            if idx in seen or idx < 0 or idx >= len(chunks):
-                continue
-            seen.add(idx)
-            chunk = chunks[idx]
-            citations.append(
-                {
-                    "label": f"chunk_{idx}",
-                    "chunk_id": chunk.chunk_id,
-                    "document_id": chunk.document_id,
-                    "document_version_id": chunk.document_version_id,
-                    "document_title": chunk.document_title,
-                    "filename": chunk.filename,
-                    "page_number": chunk.page_number,
-                    "rerank_score": chunk.rerank_score,
-                    "quote": chunk.content[:320],
-                }
-            )
+            _add_idx(int(match.group(1)))
+
+    for group in _NUMERIC_CITATION_GROUP_PATTERN.finditer(answer_text):
+        for num_str in group.group(1).split(","):
+            _add_idx(int(num_str.strip()))
+
     return citations
