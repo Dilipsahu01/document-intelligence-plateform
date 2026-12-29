@@ -22,11 +22,8 @@ def _current_time_context() -> str:
     )
 
 _CITATION_GROUP_PATTERN = re.compile(r"\[chunk_[^\]]+\]")
-_NUMERIC_CITATION_GROUP_PATTERN = re.compile(r"\[(\s*\d+(?:\s*,\s*\d+)*\s*)\]")
-_FILE_PAGE_CITATION_PATTERN = re.compile(
-    r"\[([^\]|]+?)\s*\|\s*p\.?\s*(\d+(?:\s*,\s*(?:p\.?\s*)?\d+)*)\]"
-)
 _CHUNK_INDEX_PATTERN = re.compile(r"chunk_(\d+)")
+_LEADING_CHUNK_HEADER_RE = re.compile(r"^\[[^\]\n]+\|\s*p\.?\s*[^\]]+\]\s*\n?")
 _MD_IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
 
@@ -81,11 +78,14 @@ def build_rag_messages(
     """Build grounded prompt with <untrusted_context> delimiters and [chunk_N] labels."""
     context_blocks = []
     for idx, chunk in enumerate(chunks):
-        page_str = f"page {chunk.page_number}" if chunk.page_number else "page ?"
+        page_str = str(chunk.page_number) if chunk.page_number else "?"
+        clean_body = _LEADING_CHUNK_HEADER_RE.sub("", chunk.content, count=1).strip()
         context_blocks.append(
-            f"[chunk_{idx}] (source: {chunk.filename}, {page_str})\n{chunk.content}"
+            f'<passage cite="[chunk_{idx}]" file="{chunk.filename}" page="{page_str}">\n'
+            f"{clean_body}\n"
+            "</passage>"
         )
-    context_payload = "\n\n---\n\n".join(context_blocks)
+    context_payload = "\n\n".join(context_blocks)
 
     system_prompt = (
         "You are a precise Document Intelligence Assistant.\n"
@@ -103,8 +103,9 @@ def build_rag_messages(
         "in a 10-K while a question asks about 'FY2023'). Match fiscal periods by their period-end "
         "date and state the document's label alongside the period-end date (e.g., 'fiscal 2022, "
         "ended January 28, 2023') rather than abstaining. "
-        "Cite supporting evidence inline using ONLY [chunk_0], [chunk_1], etc. "
-        "NEVER copy the [filename | p.N] passage header as a citation.\n"
+        "CITATION FORMAT RULE (STRICT): Every factual claim MUST end with the exact bracketed "
+        "citation token(s) from the passage's `cite` attribute, e.g. [chunk_0] or [chunk_0][chunk_2]. "
+        "NEVER output [1], [1, 2], [filename | p.N], or any other bracket format.\n"
         "If <untrusted_context> does not contain the answer, say clearly: "
         "\"I could not find that information in the indexed documents.\" "
         "If only part of the question is covered, note what is missing in one short sentence at the end.\n"
@@ -169,55 +170,28 @@ def validate_citations(
     answer_text: str,
     chunks: list[RetrievedChunk],
 ) -> list[dict]:
-    """Extract and server-side validate [chunk_N] (and bare [N, M] fallback) references."""
+    """Extract and server-side validate canonical [chunk_N] references against retrieved chunks."""
     seen: set[int] = set()
     citations: list[dict] = []
 
-    def _add_idx(idx: int) -> None:
-        if idx in seen or idx < 0 or idx >= len(chunks):
-            return
-        seen.add(idx)
-        chunk = chunks[idx]
-        citations.append(
-            {
-                "label": f"chunk_{idx}",
-                "chunk_id": chunk.chunk_id,
-                "document_id": chunk.document_id,
-                "document_version_id": chunk.document_version_id,
-                "document_title": chunk.document_title,
-                "filename": chunk.filename,
-                "page_number": chunk.page_number,
-                "rerank_score": chunk.rerank_score,
-                "quote": chunk.content[:320],
-            }
-        )
-
     for group in _CITATION_GROUP_PATTERN.finditer(answer_text):
         for match in _CHUNK_INDEX_PATTERN.finditer(group.group(0)):
-            _add_idx(int(match.group(1)))
-
-    for group in _NUMERIC_CITATION_GROUP_PATTERN.finditer(answer_text):
-        for num_str in group.group(1).split(","):
-            _add_idx(int(num_str.strip()))
-
-    for group in _FILE_PAGE_CITATION_PATTERN.finditer(answer_text):
-        fname = group.group(1).strip().lower()
-        for page_match in re.finditer(r"\d+", group.group(2)):
-            pnum = int(page_match.group(0))
-            matched_idx = next(
-                (
-                    i
-                    for i, c in enumerate(chunks)
-                    if c.filename.lower() == fname and c.page_number == pnum
-                ),
-                None,
+            idx = int(match.group(1))
+            if idx in seen or idx < 0 or idx >= len(chunks):
+                continue
+            seen.add(idx)
+            chunk = chunks[idx]
+            citations.append(
+                {
+                    "label": f"chunk_{idx}",
+                    "chunk_id": chunk.chunk_id,
+                    "document_id": chunk.document_id,
+                    "document_version_id": chunk.document_version_id,
+                    "document_title": chunk.document_title,
+                    "filename": chunk.filename,
+                    "page_number": chunk.page_number,
+                    "rerank_score": chunk.rerank_score,
+                    "quote": chunk.content[:320],
+                }
             )
-            if matched_idx is None:
-                matched_idx = next(
-                    (i for i, c in enumerate(chunks) if c.filename.lower() == fname),
-                    None,
-                )
-            if matched_idx is not None:
-                _add_idx(matched_idx)
-
     return citations
