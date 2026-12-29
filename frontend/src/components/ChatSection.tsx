@@ -77,12 +77,11 @@ function renderKatex(tex: string, displayMode: boolean): string {
 function renderInlineTokens(
   text: string,
   byLabel: Map<string, { citation: CitationItem; num: number }>,
-  byFilePage: Map<string, { citation: CitationItem; num: number }>,
   onSelect: (c: CitationItem) => void,
   keyPrefix: string
 ): React.ReactNode {
   const tokenRegex =
-    /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[chunk_[^\]]+\]|\[\s*\d+(?:\s*,\s*\d+)*\s*\]|\[[^\]|]+?\s*\|\s*p\.?\s*\d+(?:\s*,\s*(?:p\.?\s*)?\d+)*\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+    /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\[chunk_[^\]]+\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -110,10 +109,8 @@ function renderInlineTokens(
         );
       }
     }
-    if (part.startsWith("[chunk_") || /^\[\s*\d+(?:\s*,\s*\d+)*\s*\]$/.test(part)) {
-      const matches = part.startsWith("[chunk_")
-        ? Array.from(part.matchAll(/chunk_(\d+)/g))
-        : Array.from(part.matchAll(/(\d+)/g));
+    if (part.startsWith("[chunk_")) {
+      const matches = Array.from(part.matchAll(/chunk_(\d+)/g));
       const entries = matches
         .map((m) => byLabel.get(`chunk_${m[1]}`))
         .filter((e): e is { citation: CitationItem; num: number } => Boolean(e));
@@ -136,49 +133,17 @@ function renderInlineTokens(
         </span>
       );
     }
-    const filePageMatch = part.match(
-      /^\[([^\]|]+?)\s*\|\s*p\.?\s*(\d+(?:\s*,\s*(?:p\.?\s*)?\d+)*)\]$/
-    );
-    if (filePageMatch) {
-      const fname = filePageMatch[1].trim().toLowerCase();
-      const pageNums = Array.from(filePageMatch[2].matchAll(/\d+/g)).map((m) => m[0]);
-      const entries = pageNums
-        .map(
-          (p) =>
-            byFilePage.get(`${fname}|${p}`) || byFilePage.get(`${fname}|any`)
-        )
-        .filter((e): e is { citation: CitationItem; num: number } => Boolean(e));
-      if (entries.length > 0) {
-        return (
-          <span key={key} className="inline whitespace-nowrap mx-0.5">
-            {entries.map((entry, mIdx) => (
-              <button
-                key={`${key}-fp${mIdx}`}
-                type="button"
-                onClick={() => onSelect(entry.citation)}
-                title={`${entry.citation.filename}${
-                  entry.citation.page_number ? ` p.${entry.citation.page_number}` : ""
-                }`}
-                className="text-[10px] leading-none font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded px-1 py-0.5 mx-0.5 align-super transition-colors"
-              >
-                {entry.num}
-              </button>
-            ))}
-          </span>
-        );
-      }
-    }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
         <strong key={key} className="font-semibold text-zinc-900">
-          {renderInlineTokens(part.slice(2, -2), byLabel, byFilePage, onSelect, `${key}-b`)}
+          {renderInlineTokens(part.slice(2, -2), byLabel, onSelect, `${key}-b`)}
         </strong>
       );
     }
     if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
       return (
         <em key={key} className="italic text-zinc-800">
-          {renderInlineTokens(part.slice(1, -1), byLabel, byFilePage, onSelect, `${key}-i`)}
+          {renderInlineTokens(part.slice(1, -1), byLabel, onSelect, `${key}-i`)}
         </em>
       );
     }
@@ -202,18 +167,8 @@ function renderContentWithCitations(
   onSelect: (c: CitationItem) => void
 ): React.ReactNode {
   const byLabel = new Map<string, { citation: CitationItem; num: number }>();
-  const byFilePage = new Map<string, { citation: CitationItem; num: number }>();
   (citations || []).forEach((c, i) => {
-    const entry = { citation: c, num: i + 1 };
-    byLabel.set(c.label, entry);
-    const fname = c.filename.toLowerCase();
-    if (c.page_number !== null) {
-      const k = `${fname}|${c.page_number}`;
-      if (!byFilePage.has(k)) byFilePage.set(k, entry);
-    }
-    if (!byFilePage.has(`${fname}|any`)) {
-      byFilePage.set(`${fname}|any`, entry);
-    }
+    byLabel.set(c.label, { citation: c, num: i + 1 });
   });
 
   const lines = content.split("\n");
@@ -239,7 +194,7 @@ function renderContentWithCitations(
         <ul key={`ul-${i}`} className="list-disc pl-5 space-y-1 my-1.5">
           {listItems.map((item, liIdx) => (
             <li key={liIdx} className="leading-relaxed">
-              {renderInlineTokens(item, byLabel, byFilePage, onSelect, `ul-${i}-${liIdx}`)}
+              {renderInlineTokens(item, byLabel, onSelect, `ul-${i}-${liIdx}`)}
             </li>
           ))}
         </ul>
@@ -257,7 +212,7 @@ function renderContentWithCitations(
         <ol key={`ol-${i}`} className="list-decimal pl-5 space-y-1 my-1.5">
           {listItems.map((item, liIdx) => (
             <li key={liIdx} className="leading-relaxed">
-              {renderInlineTokens(item, byLabel, byFilePage, onSelect, `ol-${i}-${liIdx}`)}
+              {renderInlineTokens(item, byLabel, onSelect, `ol-${i}-${liIdx}`)}
             </li>
           ))}
         </ol>
@@ -269,7 +224,7 @@ function renderContentWithCitations(
       const headingText = trimmed.replace(/^#{1,3}\s+/, "");
       blocks.push(
         <p key={`h-${i}`} className="font-bold text-zinc-900 mt-2 mb-1">
-          {renderInlineTokens(headingText, byLabel, byFilePage, onSelect, `h-${i}`)}
+          {renderInlineTokens(headingText, byLabel, onSelect, `h-${i}`)}
         </p>
       );
       i++;
@@ -278,7 +233,7 @@ function renderContentWithCitations(
 
     blocks.push(
       <p key={`p-${i}`} className="leading-relaxed my-1">
-        {renderInlineTokens(line, byLabel, byFilePage, onSelect, `p-${i}`)}
+        {renderInlineTokens(line, byLabel, onSelect, `p-${i}`)}
       </p>
     );
     i++;
