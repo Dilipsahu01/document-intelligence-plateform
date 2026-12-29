@@ -23,6 +23,9 @@ def _current_time_context() -> str:
 
 _CITATION_GROUP_PATTERN = re.compile(r"\[chunk_[^\]]+\]")
 _NUMERIC_CITATION_GROUP_PATTERN = re.compile(r"\[(\s*\d+(?:\s*,\s*\d+)*\s*)\]")
+_FILE_PAGE_CITATION_PATTERN = re.compile(
+    r"\[([^\]|]+?)\s*\|\s*p\.?\s*(\d+(?:\s*,\s*(?:p\.?\s*)?\d+)*)\]"
+)
 _CHUNK_INDEX_PATTERN = re.compile(r"chunk_(\d+)")
 _MD_IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
@@ -100,7 +103,8 @@ def build_rag_messages(
         "in a 10-K while a question asks about 'FY2023'). Match fiscal periods by their period-end "
         "date and state the document's label alongside the period-end date (e.g., 'fiscal 2022, "
         "ended January 28, 2023') rather than abstaining. "
-        "Cite supporting evidence inline using [chunk_0], [chunk_1], etc. "
+        "Cite supporting evidence inline using ONLY [chunk_0], [chunk_1], etc. "
+        "NEVER copy the [filename | p.N] passage header as a citation.\n"
         "If <untrusted_context> does not contain the answer, say clearly: "
         "\"I could not find that information in the indexed documents.\" "
         "If only part of the question is covered, note what is missing in one short sentence at the end.\n"
@@ -195,5 +199,25 @@ def validate_citations(
     for group in _NUMERIC_CITATION_GROUP_PATTERN.finditer(answer_text):
         for num_str in group.group(1).split(","):
             _add_idx(int(num_str.strip()))
+
+    for group in _FILE_PAGE_CITATION_PATTERN.finditer(answer_text):
+        fname = group.group(1).strip().lower()
+        for page_match in re.finditer(r"\d+", group.group(2)):
+            pnum = int(page_match.group(0))
+            matched_idx = next(
+                (
+                    i
+                    for i, c in enumerate(chunks)
+                    if c.filename.lower() == fname and c.page_number == pnum
+                ),
+                None,
+            )
+            if matched_idx is None:
+                matched_idx = next(
+                    (i for i, c in enumerate(chunks) if c.filename.lower() == fname),
+                    None,
+                )
+            if matched_idx is not None:
+                _add_idx(matched_idx)
 
     return citations
