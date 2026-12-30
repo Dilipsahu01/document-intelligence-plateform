@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "clsx": "^2.1.0",
     "katex": "^0.19.4",
     "next": "latest",
