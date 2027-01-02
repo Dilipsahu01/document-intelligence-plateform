@@ -418,6 +418,24 @@ async def lifespan(worker_app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        # Persist any in-flight RAM state back to Postgres 'queued' before exit
+        try:
+            async with async_session_factory() as session:
+                await set_bypass_rls(session, True)
+                await session.execute(
+                    text(
+                        """
+                        UPDATE ingestion_jobs
+                        SET status = 'queued',
+                            updated_at = NOW(),
+                            error_message = 'Re-queued on worker shutdown.'
+                        WHERE status IN ('parsing', 'ocr', 'chunking', 'embedding')
+                        """
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.warning("Shutdown job re-queue failed: %s", exc)
         await close_http_clients()
 
 
