@@ -2,7 +2,9 @@ name: Service Health Watchdog
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "0 * * * *"
+  repository_dispatch:
+    types: [service-failure]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +21,9 @@ jobs:
           RENDER_API_DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
           VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
           AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPORTED_SERVICE: ${{ github.event.client_payload.service || '' }}
+          REPORTED_ERROR: ${{ github.event.client_payload.error || '' }}
         run: |
           set -u
           API_URL="https://docintel-api-2cvb.onrender.com/health"
@@ -29,14 +34,25 @@ jobs:
             curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "$1" || echo "000"
           }
 
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            echo "Server-pushed failure alert -> service=$REPORTED_SERVICE | error=$REPORTED_ERROR"
+          fi
+
           WEB_CODE=$(check_code "$WEB_URL")
           API_CODE=$(check_code "$API_URL")
-          WORKER_CODE=$(check_code "$WORKER_URL")
+
+          # Skip probing Azure Worker on hourly cron so minReplicas=0 stays at $0 idle cost;
+          # only probe/restart Azure Worker on manual dispatch or server-pushed worker failure.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$REPORTED_SERVICE" = "worker" ]; then
+            WORKER_CODE=$(check_code "$WORKER_URL")
+          else
+            WORKER_CODE="skipped"
+          fi
 
           echo "Health check -> Vercel=$WEB_CODE | Render_API=$API_CODE | Azure_Worker=$WORKER_CODE"
 
-          if [ "$WEB_CODE" = "200" ] && [ "$API_CODE" = "200" ] && [ "$WORKER_CODE" = "200" ]; then
-            echo "All services healthy."
+          if [ "$WEB_CODE" = "200" ] && [ "$API_CODE" = "200" ] && { [ "$WORKER_CODE" = "200" ] || [ "$WORKER_CODE" = "skipped" ]; }; then
+            echo "All checked services healthy."
             exit 0
           fi
 
@@ -82,7 +98,7 @@ jobs:
             fi
           fi
 
-          if [ "$WORKER_CODE" != "200" ]; then
+          if [ "$WORKER_CODE" != "200" ] && [ "$WORKER_CODE" != "skipped" ]; then
             echo "::warning::Azure Worker unhealthy (HTTP $WORKER_CODE). Restarting active revision..."
             echo "$AZURE_CREDENTIALS" > /tmp/az_creds.json
             az login --service-principal \
