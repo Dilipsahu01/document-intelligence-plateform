@@ -1,0 +1,103 @@
+name: Service Health Watchdog
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Service Health & Auto-Recover
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RENDER_API_DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+        run: |
+          set -u
+          API_URL="https://docintel-api-2cvb.onrender.com/health"
+          WEB_URL="https://document-intelligence-plateform.vercel.app/api/health"
+          WORKER_URL="https://docintel-worker.wittysky-5963f44c.koreacentral.azurecontainerapps.io/health"
+
+          check_code() {
+            curl -sS -o /dev/null -w "%{http_code}" --max-time 25 "$1" || echo "000"
+          }
+
+          WEB_CODE=$(check_code "$WEB_URL")
+          API_CODE=$(check_code "$API_URL")
+          WORKER_CODE=$(check_code "$WORKER_URL")
+
+          echo "Health check -> Vercel=$WEB_CODE | Render_API=$API_CODE | Azure_Worker=$WORKER_CODE"
+
+          if [ "$WEB_CODE" = "200" ] && [ "$API_CODE" = "200" ] && [ "$WORKER_CODE" = "200" ]; then
+            echo "All services healthy."
+            exit 0
+          fi
+
+          # Cooldown guard: avoid repeated redeploys if already attempted within last 30 minutes
+          RECENT_FAILURE=$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/watchdog.yml/runs?per_page=5" \
+            --jq '[.workflow_runs[] | select(.id != '"${GITHUB_RUN_ID}"' and .status == "completed" and .conclusion == "failure" and ((now - (.created_at | fromdateiso8601)) < 1800))] | length' || echo "0")
+          if [ "${RECENT_FAILURE:-0}" -gt 0 ]; then
+            echo "::error::Cooldown active (recovery attempted within 30m). Manual inspection required."
+            exit 1
+          fi
+
+          FAILED=0
+
+          if [ "$API_CODE" != "200" ]; then
+            echo "::warning::Render API unhealthy (HTTP $API_CODE). Triggering Clear Build Cache & Deploy..."
+            if [ -n "${RENDER_API_DEPLOY_HOOK:-}" ]; then
+              if [[ "$RENDER_API_DEPLOY_HOOK" == *"?"* ]]; then
+                HOOK_URL="${RENDER_API_DEPLOY_HOOK}&clearCache=clear"
+              else
+                HOOK_URL="${RENDER_API_DEPLOY_HOOK}?clearCache=clear"
+              fi
+              curl -fsSL -X POST "$HOOK_URL"
+              sleep 60
+              NEW_API_CODE=$(check_code "$API_URL")
+              echo "Post-recovery Render API -> HTTP $NEW_API_CODE"
+              [ "$NEW_API_CODE" = "200" ] || FAILED=1
+            else
+              echo "::error::RENDER_API_DEPLOY_HOOK secret missing."
+              FAILED=1
+            fi
+          fi
+
+          if [ "$WEB_CODE" != "200" ]; then
+            echo "::warning::Vercel Frontend unhealthy (HTTP $WEB_CODE). Triggering redeploy..."
+            if [ -n "${VERCEL_DEPLOY_HOOK:-}" ]; then
+              curl -fsSL -X POST "$VERCEL_DEPLOY_HOOK"
+              sleep 30
+              NEW_WEB_CODE=$(check_code "$WEB_URL")
+              echo "Post-recovery Vercel -> HTTP $NEW_WEB_CODE"
+              [ "$NEW_WEB_CODE" = "200" ] || FAILED=1
+            else
+              FAILED=1
+            fi
+          fi
+
+          if [ "$WORKER_CODE" != "200" ]; then
+            echo "::warning::Azure Worker unhealthy (HTTP $WORKER_CODE). Restarting active revision..."
+            echo "$AZURE_CREDENTIALS" > /tmp/az_creds.json
+            az login --service-principal \
+              -u "$(python3 -c 'import json; print(json.load(open("/tmp/az_creds.json"))["clientId"])')" \
+              -p "$(python3 -c 'import json; print(json.load(open("/tmp/az_creds.json"))["clientSecret"])')" \
+              --tenant "$(python3 -c 'import json; print(json.load(open("/tmp/az_creds.json"))["tenantId"])')" >/dev/null
+            rm -f /tmp/az_creds.json
+            REV=$(az containerapp revision list --name docintel-worker --resource-group docintel-kc-rg --query "[?properties.active].name | [0]" -o tsv)
+            if [ -n "$REV" ]; then
+              az containerapp revision restart --name docintel-worker --resource-group docintel-kc-rg --revision "$REV"
+            fi
+            sleep 20
+            NEW_WORKER_CODE=$(check_code "$WORKER_URL")
+            echo "Post-recovery Azure Worker -> HTTP $NEW_WORKER_CODE"
+            [ "$NEW_WORKER_CODE" = "200" ] || FAILED=1
+          fi
+
+          exit "$FAILED"
